@@ -269,6 +269,47 @@ thread** (`ws-sender`, started by `connect()`):
 
 A streamer that never connected (the unit tests) still sends synchronously, as before.
 
+### Each stream is sent as 16 kHz mono (2.9.69, DS1, Bilal 14 Nov 2026)
+
+**On 13 Nov 2026 14 of 20 SFM calls over 20 minutes were cut short.** The recording
+server's log showed widget after widget reporting its audio further and further behind
+(2 s, 4, 8 … 514 s), then the connection dropping and the 150 s resume deadline ending
+the call; Munaza's `widget.log` showed the backlog doubling from the first minute of
+every call. Her line could not upload the sound as fast as it was captured: the widget
+sent it raw, in the device's own format - a 48 kHz stereo speaker loopback is 1.5 Mbit/s
+for that stream alone, about 10 MB a minute a call.
+
+The server only ever used 16 kHz mono of it. Speechmatics is fed
+`resample_to_16k_mono` (server `speechmatics.py`), and the stored recording is merged
+at `RECORDING_OUTPUT_RATE` (16000) with each side made mono. So `downsample.py` runs
+**the server's own function, on the same chunks, with its state carried** - in
+`AudioStreamer.send_audio`, after the PCI pause check and before the send queue - and
+`start_stream` tells the server `channels: 1, sample_rate: 16000`. The server's step
+then passes it straight through.
+
+- **What Speechmatics hears and what is stored do not change.** Measured on 4 real
+  calls x 2 mic rates through the real server code: Speechmatics input 0 of 75,001,600
+  samples different; the merged recording identical; call-tag silent seconds 0 of 4,684
+  different (4 seconds on the edge of "talking" moved, now measured exactly as the
+  transcriber measures it). `tests/test_downsample.py` compares the widget's copy with
+  the server checkout's function and fails if they part.
+- **The one deliberate difference:** a chunk of exact digital silence (the gap-fill)
+  stays exact silence. At 44.1 kHz `ratecv` carries the last real sound into the first
+  sample of the next chunk on about a third of gaps, and the server reads an all-zero
+  chunk as gap-fill (dropout marks) and as a silent client (call tags).
+- **Upload:** a 48 kHz stereo stream a sixth, a 48 kHz mono mic a third, 44.1 kHz mono
+  0.36. On a link slowed to 0.8 Mbit/s with the real mic and loopback: 2.9.68 fell 39 s
+  behind in one minute (the field's doubling, exactly) and its call closed 130 s late;
+  2.9.69 never passed 0.3 s and closed on time.
+- **Sent as captured, as before:** a stream already at or under 16 kHz mono (a
+  Bluetooth headset's 8 kHz would grow), more than two channels, or no `audioop` in the
+  build (it leaves Python in 3.13; the self-test prints `send_16k=` and fails without
+  it). The server reads each stream's format from its `start`, so either kind works
+  with every server version.
+- `widget.log` says it once a stream: `[audio] speaker: captured 2ch @ 48000 Hz, sent as
+  1ch @ 16000 Hz`. The backlog (`[send] … Ns of audio waiting`) is measured in the
+  format on the wire.
+
 **The gap-fill keeps each channel on the wall clock.** When a device has produced
 nothing for longer than a chunk plus 0.25 s, silence is inserted so the two WAVs stay
 the same length (the merge lines them up at sample 0). It now says whose gap it was:
@@ -306,7 +347,9 @@ identify → session_start (+token) → start (mic) → start (speaker)
 struct.pack("I", len(stream_type)) + stream_type.encode() + pcm_bytes
 ```
 
-Little-endian 4-byte length, then `mic` or `speaker`, then the raw PCM.
+Little-endian 4-byte length, then `mic` or `speaker`, then the raw 16-bit PCM, in the
+format that stream's `start` named - 16 kHz mono from 2.9.69 for any stream it can
+shrink (DS1, above), the device's own format before that.
 
 ### Messages received from the server
 

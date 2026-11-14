@@ -146,9 +146,11 @@ def test_stop_and_session_end_go_after_every_queued_chunk(make):
     st = make(ws)
     st.start_stream("mic", 1, 48000)
     st.start_stream("speaker", 2, 48000)
+    # Whole frames of sound: from 2.9.69 (DS1) a 48 kHz stream is converted to 16 kHz
+    # mono before it is queued, and a 2-byte stand-in converts to nothing at all.
     for i in range(8):
-        st.send_audio("mic", b"m%d" % i)
-        st.send_audio("speaker", b"s%d" % i)
+        st.send_audio("mic", bytes([i + 1, 0]) * 2048)
+        st.send_audio("speaker", bytes([i + 1, 0, i + 1, 0]) * 2048)
     t0 = time.perf_counter()
     st.stop_stream("mic")
     st.stop_stream("speaker")

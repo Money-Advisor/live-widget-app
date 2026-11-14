@@ -81,6 +81,11 @@ def selftest(result_path):
     app = QApplication(sys.argv)
     lines = [f"version={main.APP_VERSION}", f"webengine_error={focus_ui.WEBENGINE_ERROR}",
              f"focus_dir={focus_ui.focus_dir()}"]
+    # DS1 (2.9.69): calls are sent as 16 kHz mono. A build missing audioop would quietly
+    # send the full-size sound again - the 13 Nov cut calls - so the build must prove it.
+    send_16k = main.downsample.available() and bool(
+        main.downsample.for_stream(2, 48000).convert(b"\x01\x00\x02\x00" * 4800))
+    lines.append(f"send_16k={send_16k}")
     win = focus_ui.FocusWindow(start=True)
     lines.append(f"settings_isolated={win._settings.format() == QSettings.Format.IniFormat and not win._token}")
     win.show()
@@ -112,7 +117,8 @@ def selftest(result_path):
         QTimer.singleShot(100, loop.quit)
         loop.exec()
     shown = win.windowOpacity() == 1.0 and not win._veiled
-    ok = bool(win._focus.ready and drawn.get("login") and win.focus_active() and shown)
+    ok = bool(win._focus.ready and drawn.get("login") and win.focus_active() and shown
+              and send_16k)
     lines += [f"ready={win._focus.ready}", f"failed={win._focus.failed}",
               f"sign_in_drawn={drawn.get('login')}", f"shown_after_drawn={shown}", f"width={win.width()}",
               f"waited_ms={waited}", "RESULT=" + ("OK" if ok else "FAIL")]

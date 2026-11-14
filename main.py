@@ -29,6 +29,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from send_queue import SendQueue, AUDIO as _Q_AUDIO, CONTROL as _Q_CONTROL
+import downsample
 
 try:
     import pyaudiowpatch as pyaudio
@@ -271,7 +272,7 @@ APP = "Widget"
 
 # This build's version. MUST be kept in step with installer/installer.iss AppVersion —
 # it's what the auto-updater compares against the release registry (GET /api/version).
-APP_VERSION = "2.9.68"
+APP_VERSION = "2.9.69"
 
 FF = "'Plus Jakarta Sans','DM Sans','Segoe UI',sans-serif"
 
@@ -1850,7 +1851,10 @@ class AudioStreamer:
         self._sendq: SendQueue | None = None
         self._sender_thread: threading.Thread | None = None
         self._close_queued = False
-        self._stream_rates: dict = {}        # stream_type -> PCM bytes per second
+        self._stream_rates: dict = {}        # stream_type -> PCM bytes per second, as SENT
+        # DS1 (Bilal, 14 Nov 2026): each stream's 16 kHz mono conversion, or None for
+        # a stream sent as captured - see downsample.py.
+        self._downsamplers: dict = {}        # stream_type -> StreamDownsampler | None
         self._backlog_next_report = self._BACKLOG_FIRST_S
         self._backlog_episode_peak = 0.0
         self._backlog_call_peak = 0.0
@@ -2110,8 +2114,23 @@ class AudioStreamer:
         print("[recv] receiver loop ended")
 
     def start_stream(self, stream_type: str, channels: int, sample_rate: int):
+        """Open one stream on the server. `channels` / `sample_rate` are the device's
+        captured format; the server is told the format it will actually RECEIVE.
+
+        DS1 (Bilal, 14 Nov 2026): a stream the widget can make smaller is sent as
+        16 kHz mono - what the server turned it into anyway - so a slow office line
+        carries a sixth of the sound it used to (downsample.py). The server writes
+        each stream's WAV in the format its `start` names, so this is the one place
+        the two sides must agree, and they do on every server version."""
         if stream_type not in self._started_streams:
             self._started_streams.append(stream_type)
+        conv = downsample.for_stream(channels, sample_rate)
+        self._downsamplers[stream_type] = conv
+        if conv is not None:
+            # Its own tag: "[send]" lines mean a slow link, and a healthy call has none.
+            print(f"[audio] {stream_type}: captured {channels}ch @ {sample_rate} Hz, "
+                  f"sent as {conv.out_channels}ch @ {conv.out_rate} Hz")
+            channels, sample_rate = conv.out_channels, conv.out_rate
         try:
             self._stream_rates[stream_type] = 2 * int(channels) * int(sample_rate)
         except (TypeError, ValueError):
@@ -2150,6 +2169,15 @@ class AudioStreamer:
         # of the call for audio that can never be sent.
         if self._gave_up.is_set():
             return
+        # DS1: the format `start` told the server - 16 kHz mono for a stream that
+        # converts. Here, after the pause check and before the queue, so paused
+        # sound is never converted and everything queued, spooled or replayed is
+        # already in the format the server expects.
+        conv = self._downsamplers.get(stream_type)
+        if conv is not None:
+            audio_data = conv.convert(audio_data)
+            if not audio_data:
+                return
         type_bytes = stream_type.encode("utf-8")
         packet = struct.pack("I", len(type_bytes)) + type_bytes + audio_data
         if self._queueing():

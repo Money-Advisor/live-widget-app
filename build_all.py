@@ -57,6 +57,9 @@ HIDDEN_IMPORTS = [
     "PyQt6.QtWebEngineWidgets",
     "PyQt6.QtWebEngineCore",
     "PyQt6.QtWebChannel",
+    # DS1 (2.9.69): downsample.py sends calls as 16 kHz mono with it; without it the
+    # widget falls back to the full-size sound (the self-test's send_16k= fails).
+    "audioop",
 ]
 
 COLLECT_ALL = ["pyaudiowpatch"]

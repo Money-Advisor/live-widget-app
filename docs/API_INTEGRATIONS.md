@@ -94,7 +94,7 @@ would make the dialer's target ambiguous.
 | `identify` | `client_id`, `client_name`, `agent_id`, `agent_email`, `app_version` |
 | `session_start` | `client_id`, `session_id`, `agent_id`, `reference_id`, `token`, and optionally `customer_name`, `customer_id`, `department`, `timestamp` |
 | `session_resume` | After a mid-call disconnect, to continue the same recording |
-| `start` | `client_id`, `stream_type` (`mic` or `speaker`), `channels`, `sample_rate` — once per stream |
+| `start` | `client_id`, `stream_type` (`mic` or `speaker`), `channels`, `sample_rate` — once per stream. The format the server will RECEIVE: `1` / `16000` from 2.9.69 for any stream the widget shrinks (DS1, see ARCHITECTURE.md), the device's own format otherwise |
 | `stop` | Per stream |
 | `session_end` | End of the call |
 

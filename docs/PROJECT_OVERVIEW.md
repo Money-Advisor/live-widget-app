@@ -23,7 +23,9 @@ There is a "Forgot password?" link on the login screen.
 
 **Records the call, on both sides.** The agent's microphone and the customer's
 audio, the latter captured as a WASAPI loopback of the selected speaker device.
-Both stream to the recording server over one WebSocket as raw PCM.
+Both stream to the recording server over one WebSocket as raw PCM - since 2.9.69 as
+16 kHz mono, the most the server ever used, so a slow office line carries a sixth of
+what it did.
 
 **Starts and stops itself.** A persistent control connection to the recording server
 registers the agent, so when XDial connects a call the widget pops up and begins

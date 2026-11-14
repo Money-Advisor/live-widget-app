@@ -324,6 +324,19 @@ capture thread) now reads `the widget was held up Ns (busy PC) … the device is
 silent for the WHOLE call with the client heard faintly on the agent's side is still
 the wrong speaker device (above).
 
+### Calls cut after a few minutes; the backlog doubles from the start of every call
+
+**A line too slow for the sound (13 Nov 2026, 14 of 20 long SFM calls).** `widget.log`
+shows `[send] the connection to the server is slow: 2s … 4s … 8s …` from the first
+minute, the connection drops, and `[buffer] gave up resuming after 150s` ends the
+recording while the call goes on; the server's log shows the same as `[link] … Ns
+behind` for several agents at once, then `never came back - finalizing as dropped`.
+Up to 2.9.68 the widget sent each stream raw, in the device's format (a 48 kHz stereo
+loopback alone is 1.5 Mbit/s). Fix: widget 2.9.69 or later, which sends 16 kHz mono
+(a sixth of that) - check for `[audio] speaker: captured 2ch @ 48000 Hz, sent as 1ch @
+16000 Hz` once a call. If 2.9.69 still falls behind, the line itself is the problem
+(network team), not the widget.
+
 ### One sentence is clipped but the other side is intact
 
 Not a pause — a pause removes **both** sides. Either a small microphone-stream drop
