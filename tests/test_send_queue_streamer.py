@@ -277,7 +277,10 @@ def test_a_growing_backlog_is_logged_and_reported_to_the_server(make, capsys):
                                 for k, d in ws.sent))
     out = capsys.readouterr().out
     assert "[send] the connection to the server is slow" in out
-    assert "nothing is lost" in out
+    assert "it is kept and sent in order" in out
+    # Never promised in advance (21 Nov 2026): a line that stays down still loses the
+    # rest of the call after the resume deadline.
+    assert "nothing is lost" not in out and "nothing was lost" not in out
     assert "[send] caught up - the backlog peaked at" in out
     status = [d for k, d in ws.sent if k == "json" and d.get("command") == "link_status"]
     assert status[0]["state"] == "slow" and status[0]["backlog_seconds"] >= 2.0

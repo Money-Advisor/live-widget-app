@@ -316,8 +316,10 @@ and then, X-Dial's own recording complete, and other agents broken in the same t
 windows. Fix: widget 2.9.68 or later.
 
 From 2.9.68 on, a slow network shows as `[send] the connection to the server is slow: Ns
-of audio waiting to be sent - it is kept and sent in order, nothing is lost` and
-`[send] caught up …` - the recording is complete, only late. The server's log has the
+of audio waiting to be sent - it is kept and sent in order` and `[send] caught up …` -
+the recording is complete, only late. (Up to 2.9.69 the lines also said "nothing is
+lost", and "caught up" could appear while the audio was only on the PC's disk, just
+before the call was lost - see "Calls cut after a few minutes" below.) The server's log has the
 same as `[link] …` lines. A gap that the widget itself caused (a PC too busy to run the
 capture thread) now reads `the widget was held up Ns (busy PC) … the device is fine`;
 `device stopped producing` is left for a device that really went quiet. A client side
@@ -336,6 +338,18 @@ loopback alone is 1.5 Mbit/s). Fix: widget 2.9.69 or later, which sends 16 kHz m
 (a sixth of that) - check for `[audio] speaker: captured 2ch @ 48000 Hz, sent as 1ch @
 16000 Hz` once a call. If 2.9.69 still falls behind, the line itself is the problem
 (network team), not the widget.
+
+**It happened again on 2.9.69 (19-20 Nov 2026)**, for the same advisors on both days.
+Ref 437311: behind 2 → 33 s within a minute, `connection lost (send failed:
+WebSocketTimeoutException)`, `replay interrupted: timed out` twice, the server
+accepting both resumes, then `gave up resuming after 150s` - 1.5 of 138 minutes
+recorded. That PC reached the server through the office-to-office tunnel at ~220 ms
+(a fine PC on the server's LAN: under 1 ms). Since 21 Nov the widget counts the 150 s
+from the last audio delivered, so a line that is slow but still delivering ends with a
+late, complete recording; giving up now logs `[buffer] gave up: no audio reached the
+server for 150s - from now on this call is NOT being recorded; the audio not yet
+delivered is kept on this PC at …\spool\<session>.spool`, and that file is kept (seven
+days). The line itself is still the network team's.
 
 ### One sentence is clipped but the other side is intact
 
@@ -378,9 +392,11 @@ The widget's handshake deadline is 30 seconds.
 
 ### A call dropped and the recording is short
 
-If the network was gone for under 150 seconds the widget should have buffered and
-replayed, leaving no gap. Beyond that the call finalises, the session is flagged
-`connection_dropped`, and the audit pollers deliberately skip it.
+If no audio got through for under 150 seconds the widget should have buffered and
+replayed, leaving no gap (since 21 Nov 2026 the 150 s restarts whenever audio gets
+through, so a slow line does not count). Beyond that the call finalises, the session is
+flagged `connection_dropped`, and the audit pollers deliberately skip it; the audio that
+never reached the server is kept in `%LOCALAPPDATA%\Spark Flow\spool\` for seven days.
 
 If a resume attempt is rejected, check that the server's `RESUME_GRACE_SECONDS`
 (180) is still **above** the widget's 150-second deadline. Lower it and the widget

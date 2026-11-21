@@ -1755,8 +1755,13 @@ class AudioStreamer:
     _HANDSHAKE_TIMEOUT = WS_HANDSHAKE_TIMEOUT
     # Reconnect backoff (seconds) — quick at first, then easy on a struggling network.
     _RECONNECT_BACKOFF = (1, 2, 4, 8, 15, 30)
-    # Give up resuming after this long. Must stay UNDER the server's resume grace
-    # window (RESUME_GRACE_SECONDS there), or we'd reconnect to a finalized session.
+    # Give up resuming once this long has passed with NO audio reaching the server.
+    # Must stay UNDER the server's resume grace window (RESUME_GRACE_SECONDS there,
+    # 180 s), or we'd reconnect to a finalized session. Counted from the last audio
+    # delivered, not the first stall: a slow line that is still delivering keeps a
+    # live session on the server, and on 19-20 Nov 2026 counting from the first stall
+    # gave up on calls the server was still accepting - ref 437311 resumed twice,
+    # then the widget dropped the remaining 2 h 15 min (1.5 of 138 min recorded).
     _RESUME_DEADLINE_SECS = 150
 
     def __init__(
@@ -1836,6 +1841,15 @@ class AudioStreamer:
         # Set once we stop trying to resume. Audio after this point can never reach
         # the server, so it is dropped rather than spooled forever.
         self._gave_up = threading.Event()
+        # close() ran while we were offline and could not close then. Whoever ends
+        # the outage - a finished resume, or giving up - must close the connection,
+        # or it stays open on the server for the rest of the shift (19 Nov 2026:
+        # 1,611 widget connections and 337 calls open at 16:00, ~110 / ~30 normally).
+        self._close_requested = threading.Event()
+        # When audio last reached the server during an outage (or when the outage
+        # began). The resume deadline counts from here, not from the first stall.
+        self._clock = time.monotonic          # a test replaces it
+        self._last_progress = 0.0
         # Only set once the server has accepted session_start. Until then there is
         # no session to resume, so a failure must surface to connect() as an error
         # rather than kicking off a pointless reconnect loop.
@@ -2023,14 +2037,19 @@ class AudioStreamer:
         self._backlog_call_peak = max(self._backlog_call_peak, secs)
         if secs >= self._backlog_next_report:
             print(f"[send] the connection to the server is slow: {secs:.1f}s of audio "
-                  f"waiting to be sent - it is kept and sent in order, nothing is lost")
+                  f"waiting to be sent - it is kept and sent in order")
             self._report_link("slow", secs)
             while self._backlog_next_report <= secs:
                 self._backlog_next_report *= 2
         elif (self._backlog_next_report > self._BACKLOG_FIRST_S
-              and secs < self._BACKLOG_CLEAR_S):
+              and secs < self._BACKLOG_CLEAR_S
+              # While the link is down the queue empties into the local spool, not
+              # to the server, so it is not "caught up". Ahsan's widget.log for ref
+              # 437311 (20 Nov) said "caught up - the backlog peaked at 55.8s,
+              # nothing was lost" seconds before it gave up and lost the call.
+              and not self._degraded.is_set() and not self._gave_up.is_set()):
             print(f"[send] caught up - the backlog peaked at "
-                  f"{self._backlog_episode_peak:.1f}s, nothing was lost")
+                  f"{self._backlog_episode_peak:.1f}s")
             self._report_link("ok", secs)
             self._backlog_next_report = self._BACKLOG_FIRST_S
             self._backlog_episode_peak = 0.0
@@ -2154,8 +2173,9 @@ class AudioStreamer:
         the capture thread calling it would lose the sound Windows cannot hold for
         it (GF1). The sender thread delivers it in order. If the socket is down the
         chunk is written to the local spool instead of being discarded, and a
-        reconnect is kicked off. Nothing is ever lost to a dropped connection — the
-        spool is replayed once the session resumes.
+        reconnect is kicked off; the spool is replayed once the session resumes.
+        Only if no audio at all reaches the server for _RESUME_DEADLINE_SECS does the
+        rest of the call go unrecorded - and what was spooled is kept on the PC.
         """
         # PCI pause: drop the chunk while paused so card audio is never sent or
         # written. Both mic and speaker flow through here, so both pause together.
@@ -2164,8 +2184,9 @@ class AudioStreamer:
         # after it, and audio captured during a pause never enters the queue.
         if self._pause_event.is_set():
             return
-        # Resume already timed out: the server finalized this call, so nothing more can
-        # be delivered. Drop rather than spool — otherwise the file grows for the rest
+        # We gave up: no audio has reached the server for _RESUME_DEADLINE_SECS, so it
+        # finalizes this call within its grace window and nothing more can be
+        # delivered. Drop rather than spool — otherwise the file grows for the rest
         # of the call for audio that can never be sent.
         if self._gave_up.is_set():
             return
@@ -2253,6 +2274,19 @@ class AudioStreamer:
             print(f"[buffer] spool read failed: {exc}")
             return None
 
+    def _spool_release(self) -> None:
+        """Close the spool's handles but KEEP the file: its audio never reached the
+        server (we gave up), so it is the only copy of that part of the call."""
+        with self._spool_lock:
+            for h in ("_spool_r", "_spool_w"):
+                try:
+                    handle = getattr(self, h)
+                    if handle is not None:
+                        handle.close()
+                except Exception:
+                    pass
+                setattr(self, h, None)
+
     def _spool_discard(self) -> None:
         """Delete the local copy — called once everything has reached the server."""
         with self._spool_lock:
@@ -2297,26 +2331,16 @@ class AudioStreamer:
             except Exception:
                 pass
 
+    def _note_progress(self) -> None:
+        """Audio reached the server during an outage: the resume deadline restarts."""
+        self._last_progress = self._clock()
+
     def _reconnect_loop(self) -> None:
-        deadline = time.time() + self._RESUME_DEADLINE_SECS
+        self._note_progress()          # the outage starts the clock
         attempt = 0
         while self._degraded.is_set() and not self._closing.is_set():
-            if time.time() > deadline:
-                # Stop spooling. The server has finalized this session by now, so
-                # nothing more can ever be delivered — continuing would just grow the
-                # file on the agent's disk at ~10 MB/min for the rest of the call.
-                self._gave_up.set()
-                self._degraded.clear()
-                with self._spool_lock:
-                    try:
-                        if self._spool_w is not None:
-                            self._spool_w.close()
-                    except Exception:
-                        pass
-                    self._spool_w = None
-                print(f"[buffer] gave up resuming after {self._RESUME_DEADLINE_SECS}s; "
-                      f"audio captured up to that point kept at {self._spool_path}")
-                self._notify({"type": "connection_status", "state": "failed"})
+            if self._clock() - self._last_progress > self._RESUME_DEADLINE_SECS:
+                self._give_up()
                 return
             delay = self._RECONNECT_BACKOFF[min(attempt, len(self._RECONNECT_BACKOFF) - 1)]
             attempt += 1
@@ -2328,9 +2352,35 @@ class AudioStreamer:
                     self._notify({"type": "connection_status", "state": "resumed"})
                     if self._final_stop.is_set():
                         self._finish_after_resume()
+                    if self._close_requested.is_set():
+                        # close() already ran while we were offline and returned
+                        # without closing; nothing else will.
+                        self._close_now()
                     return
             except Exception as exc:
                 print(f"[buffer] resume attempt {attempt} failed: {exc}")
+
+    def _give_up(self) -> None:
+        """No audio has reached the server for _RESUME_DEADLINE_SECS. Stop spooling -
+        the server finalizes the session within its grace window, so nothing more can
+        be delivered, and the file would grow on the agent's disk for the rest of the
+        call - keep what was captured so far, and close the call down properly."""
+        self._gave_up.set()
+        self._degraded.clear()
+        self._spool_release()
+        print(f"[buffer] gave up: no audio reached the server for "
+              f"{self._RESUME_DEADLINE_SECS}s - from now on this call is NOT being "
+              f"recorded; the audio not yet delivered is kept on this PC at "
+              f"{self._spool_path}")
+        self._notify({"type": "connection_status", "state": "failed"})
+        # The call already ended while we were offline: tell the server, so it does not
+        # hold the session open (best effort - a dead socket just fails), then close.
+        # Before this, a resumed connection was left open with no session_end, and the
+        # server kept the call open until the widget quit (19 Nov 2026).
+        if self._final_stop.is_set():
+            self._finish_after_resume()
+        if self._close_requested.is_set():
+            self._close_now()
 
     def _reconnect_once(self) -> bool:
         """One resume attempt: reopen, re-identify, resume the SAME session, then
@@ -2432,6 +2482,7 @@ class AudioStreamer:
                     # ~93ms of the call.
                     try:
                         self._ws.send_binary(packet)
+                        self._note_progress()
                         continue
                     except Exception as exc:
                         self._rewind_spool(packet)
@@ -2440,6 +2491,9 @@ class AudioStreamer:
             try:
                 with self._lock:
                     self._ws.send_binary(packet)
+                # Delivered: the line is slow, not dead, and the server still holds the
+                # session - so the resume deadline starts again from now.
+                self._note_progress()
             except Exception as exc:
                 # Dropped again mid-replay: put this frame back so the next attempt
                 # re-sends it instead of losing it.
@@ -2472,7 +2526,7 @@ class AudioStreamer:
                     "stream_type": stream_type,
                 })
             self._end_session_now()
-            print("[buffer] deferred session_end delivered after resume")
+            print("[buffer] deferred session_end sent")
         except Exception as exc:
             print(f"[buffer] deferred session_end failed: {exc}")
 
@@ -2541,6 +2595,7 @@ class AudioStreamer:
         if self._degraded.is_set():
             print("[buffer] call closed while offline — resume still in progress")
             self._final_stop.set()
+            self._close_requested.set()     # the resume, or giving up, closes it
             return
         self._closing.set()
         self._receiver_stop.set()
@@ -2551,7 +2606,13 @@ class AudioStreamer:
         if self._receiver_thread is not None:
             self._receiver_thread.join(timeout=3)
             self._receiver_thread = None
-        self._spool_discard()
+        if self._gave_up.is_set():
+            # Audio that never reached the server: keep it on this PC (the folder's
+            # 7-day purge still applies), never delete it as if it had been sent. It
+            # used to be deleted here, so a call that gave up mid-call left nothing.
+            self._spool_release()
+        else:
+            self._spool_discard()
         if self._sendq is not None:
             self._sendq.discard()
 
@@ -8380,7 +8441,10 @@ class MainWindow(QMainWindow):
         styles = {
             "buffering": ("● Reconnecting — still recording", "#FEF3C7", "#B45309"),
             "resumed":   ("● Recording Live", "#FEE2E2", "#EF4444"),
-            "failed":    ("● Saved locally — will not upload", "#FEE2E2", "#EF4444"),
+            # Since 21 Nov 2026 "failed" means no audio reached the server for 150 s, so
+            # the rest of the call is NOT recorded. "Saved locally" read as the call
+            # still being kept (ref 437311: 1.5 of 138 min recorded).
+            "failed":    ("● Not recording — connection lost", "#FEE2E2", "#EF4444"),
         }
         if state not in styles:
             return

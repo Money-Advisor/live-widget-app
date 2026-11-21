@@ -164,7 +164,9 @@ If the socket dies mid-call the widget spools audio locally and replays it on
 reconnect, so the recording has no gap. Its own resume deadline is **150 seconds**
 and the server holds the session for **180** — the server's window must stay the
 larger of the two, or the widget will try to resume into a session that has already
-been finalised.
+been finalised. The 150 s counts from the last audio that reached the server (21 Nov
+2026); when it does give up after the call has ended, the widget still sends `stop` /
+`session_end` and closes the connection, so the server never keeps the call open.
 
 A slow recording server is not the same as a broken one, and the widget was changed
 (in 2.9.8) to stop treating it as such.

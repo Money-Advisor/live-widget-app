@@ -486,6 +486,23 @@ seconds and the server holds the session for 180 — the server's window must st
 larger of the two, or the widget will try to resume into a session that has already
 been finalised.
 
+**The 150 s counts from the last audio that reached the server**, not from the first
+stall (21 Nov 2026). On a slow line each resume moves some audio and then stalls again;
+every frame delivered restarts the clock, so such a call ends late but complete. Before
+this, ref 437311 (20 Nov) resumed twice - the server answered "2 stream(s) still open" -
+and the widget still gave up 150 s after the first stall and dropped the remaining
+2 h 15 min. A line that delivers nothing for 150 s is still given up on: the server
+finalises the session within its window, so nothing more could be delivered.
+
+**Giving up closes the call down.** If the call had already ended while offline, the
+widget sends `stop` / `session_end` and closes the connection; a late resume after
+`close()` closes the connection it opened. Before this, such a call stayed open on the
+server until the widget quit - 19 Nov 2026: 1,611 widget connections and 337 calls open
+at 16:00, against ~110 and ~30 on a normal day. Audio that never reached the server is
+**kept** in the spool folder when the call closes (it used to be deleted as if sent), and
+the agent's chip and the panel say "Not recording — connection lost", not "Saved
+locally". Tests: `tests/test_resume_keeps_going.py`.
+
 Old spool files are purged after seven days.
 
 ### Auto-update that will not run arbitrary code

@@ -244,7 +244,7 @@
     var p = !!host.paused;
     var sub;
     if (call.conn === 'buffering') sub = '<span class="sub warn">Reconnecting \u2014 still recording</span>';
-    else if (call.conn === 'failed') sub = '<span class="sub bad">Saved locally \u2014 will not upload</span>';
+    else if (call.conn === 'failed') sub = '<span class="sub bad">Not recording \u2014 connection lost</span>';
     else if (p) sub = '<span class="sub warn">Paused \u2014 not recording</span>';
     else sub = '<span class="sub">' + esc([host.ref, (host.user && host.user.dept) || ''].filter(Boolean).join(' \u00b7 ') || 'Recording') + '</span>';
     var fold = host.dock === 'left' ? I.foldL : I.foldR;

@@ -355,8 +355,10 @@ def test_connection_status_is_shown_to_the_agent(monkeypatch):
     w._handle_server_message({"type": "connection_status", "state": "resumed"})
     assert "Recording Live" in w._status_chip.text()
 
+    # "failed" = no audio reached the server for 150 s: the rest of the call is not
+    # recorded, and the agent must not read it as kept (it said "Saved locally").
     w._handle_server_message({"type": "connection_status", "state": "failed"})
-    assert "Saved locally" in w._status_chip.text()
+    assert "Not recording" in w._status_chip.text()
 
 
 def test_connection_status_ignored_when_not_recording():
