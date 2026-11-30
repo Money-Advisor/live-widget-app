@@ -125,6 +125,13 @@
   S['login-error'] = { size: [360, 900], steps: [st({ phase: 'login', login: { error: 'Incorrect email or password.' } })], fill: { 'f-email': 'sam.advisor@example.co.uk' } };
   S['login-forgot'] = { size: [360, 900], steps: [st({ phase: 'login', login: { info: 'If that email is registered, a reset link is on its way. Check your inbox, set a new password, then sign in here.' } })], fill: { 'f-email': 'sam.advisor@example.co.uk' } };
   S['signed-out'] = { size: [360, 900], steps: [st({ phase: 'login', signedOut: true })] };
+  // Single sign-on (sso_sign_in.py), only when the backend offers it to the widget.
+  S['login-sso'] = { size: [360, 900], steps: [st({ phase: 'login', login: { sso: true, alt: 'Sign in with email and password instead' } })] };
+  S['login-sso-busy'] = { size: [360, 900], steps: [st({ phase: 'login', login: { sso: true, busy: true, alt: 'Cancel' } })] };
+  S['login-sso-only'] = { size: [360, 900], steps: [st({ phase: 'login', login: { sso: true, alt: '' } })] };
+  S['login-sso-refused'] = { size: [360, 900], steps: [st({ phase: 'login', login: { sso: true, alt: 'Sign in with email and password instead', error: "You're signed in, but you haven't been added to Spark Flow yet. Ask an admin to add you in Settings > Team." } })] };
+  S['login-sso-password'] = { size: [360, 900], steps: [st({ phase: 'login', login: { alt: 'Sign in with your company account instead' } })] };
+  S['signed-out-sso'] = { size: [360, 900], steps: [st({ phase: 'login', signedOut: true, login: { sso: true, alt: 'Sign in with email and password instead' } })] };
   S['idle'] = { size: [360, 900], steps: [st({})] };
   S['idle-manual'] = { size: [360, 900], steps: [st({})], clicks: ['[data-act="manual"]'] };
   S['idle-settings'] = { size: [360, 900], steps: [st({})], clicks: ['[data-act="settings"]'] };

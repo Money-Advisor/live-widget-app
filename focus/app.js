@@ -871,11 +871,21 @@
     h += '<div class="pad">';
     if (L.error) h += '<div class="msg red" role="alert">' + I.alertR + '<span>' + esc(L.error) + '</span></div>';
     if (L.info) h += '<div class="msg green" role="status">' + I.tickG + '<span>' + esc(L.info) + '</span></div>';
+    if (L.sso) {
+      // Single sign-on (sso_sign_in.py): the browser opens on the company sign-in page.
+      // Only when the backend offers it; otherwise the email/password screen below, as before.
+      h += '<button class="cta" data-act="login"' + (L.busy ? ' disabled' : '') + '>' + (L.busy ? '<span class="spin"></span>Finish signing in in your browser…' : 'Sign in with your company account') + '</button>';
+      h += '<p style="margin:10px 0 0;text-align:center;font-size:12px;color:var(--faint)">Opens your browser. Staff: use your Microsoft work account.</p>';
+      if (L.alt) h += '<button class="linkb" data-act="altSignin">' + esc(L.alt) + '</button>';
+      h += '<div style="margin-top:auto;text-align:center;font-size:11px;color:var(--faint)">Spark Flow ' + esc(host.version || '') + '</div></div>';
+      return h;
+    }
     h += '<div class="fld"><label for="f-email">Work email</label><div class="inp">' + I.mail + '<input id="f-email" type="email" autocomplete="username" placeholder="name@theinsolvencygroup.co.uk"' + (L.busy ? ' disabled' : '') + '></div></div>';
     h += '<div class="fld"><label for="f-pw">Password</label><div class="inp' + (L.error ? ' err' : '') + '">' + I.lock + '<input id="f-pw" type="' + (ui.showPw ? 'text' : 'password') + '" autocomplete="current-password" placeholder="Your password"' + (L.busy ? ' disabled' : '') + '>' +
       '<button class="eye" data-act="eye" aria-label="' + (ui.showPw ? 'Hide password' : 'Show password') + '">' + (ui.showPw ? I.eyeOff : I.eye) + '</button></div></div>';
     h += '<button class="cta" data-act="login"' + (L.busy ? ' disabled' : '') + '>' + (L.busy ? '<span class="spin"></span>Signing in\u2026' : 'Sign in') + '</button>';
     h += '<button class="linkb" data-act="forgot"' + (L.busy || L.forgotBusy ? ' disabled' : '') + '>' + (L.forgotBusy ? 'Sending\u2026' : 'Forgot password?') + '</button>';
+    if (L.alt) h += '<button class="linkb" data-act="altSignin">' + esc(L.alt) + '</button>';
     h += '<div style="margin-top:auto;text-align:center;font-size:11px;color:var(--faint)">Spark Flow ' + esc(host.version || '') + '</div></div>';
     return h;
   }
@@ -1173,12 +1183,14 @@
     note('act:' + a);
     switch (a) {
       case 'login': {
+        if ((host.login || {}).sso) { send('login', {}); break; }   // single sign-on: the browser asks
         var em = val('f-email').trim(), pw = val('f-pw');
         if (!em || !pw) { host.login = Object.assign({}, host.login, { error: 'Enter your email and password.', info: '' }); break; }
         send('login', { email: em, password: pw });
         break;
       }
       case 'forgot': send('forgot', { email: val('f-email').trim() }); break;
+      case 'altSignin': send('altSignin'); break;
       case 'eye': ui.showPw = !ui.showPw; break;
       case 'manual': ui.manual = !ui.manual; break;
       case 'start': send('start', { name: val('f-name').trim(), ref: val('f-ref').trim() }); break;

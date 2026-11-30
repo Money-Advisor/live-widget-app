@@ -552,6 +552,20 @@ test still asserts `main.py` has none, so the old screen - the fallback - works
 with no browser engine at all. The cost of the engine is real: the package is
 ~530 MB installed (WebEngine ~195 MB) against ~105 MB before.
 
+### Single sign-on: one more button, only when the backend says so
+
+`sso_sign_in.py` (25 Nov 2026) is plain functions with no Qt; `LoginWorker` and
+`RefreshWorker` call them on their own threads, so nothing waits on the UI thread, and
+the browser wait is a loop on that same worker thread (no extra thread). The classic
+screen decides (`_apply_signin_mode`): with SSO not offered it hides one link button and
+is pixel-identical to before; with it offered it hides the email, password and "Forgot
+password?" and shows "Sign in with your company account". The panel reads `login.sso`
+and `login.alt` from that classic screen, as it reads everything else, and its link
+calls `_on_alt_signin` (switch, or Cancel while the browser is open). The return address
+127.0.0.1:53682 is held exclusively (Python's HTTPServer would let another program share
+it), a connection that never speaks times out after 5 s, and quitting cancels the wait
+before the app ends (a QThread still running at exit aborts the process).
+
 ### A log file, because there is no console
 
 This is a `--windowed` build, so `print()` output is lost. Field failures — a

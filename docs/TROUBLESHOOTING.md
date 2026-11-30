@@ -227,6 +227,14 @@ in order of likelihood:
 2. The token genuinely is stale, and refresh failed.
 3. The account has been marked former staff.
 
+### Single sign-on problems
+
+- **No company-account button:** the backend's `GET /auth/sso-config` must say `widget: true` (`SSO_ISSUER` + `SSO_SIGN_IN` in the api's `.env`). The screen asks each time it comes up.
+- **"Couldn't start sign-in: another program is using it":** something holds `127.0.0.1:53682` (another Spark Flow, or a second sign-in). Close it and try again. A firewall or antivirus prompt about Spark Flow listening on 127.0.0.1:53682 is this address; it only accepts this PC.
+- **"Could not reach the sign-in server":** port 5001 to the SSO server is blocked from this PC. (Not Avast: its HTTPS scanning re-signs the server's certificate with a root in the Windows store, and the widget trusts that store for SSO since 26 Nov - before, that was this exact error. Certificate checking is never turned off.)
+- **"You're signed in, but you haven't been added to Spark Flow yet" / "doesn't have access":** the backend's own words - add them in Settings > Team, or give them the Spark Flow role in the SSO admin console.
+- **Stuck on "Finish signing in in your browser…":** the browser tab was closed. Press Cancel (or wait 5 minutes) and sign in again.
+
 ### Signed out unexpectedly
 
 Token refresh failed. The widget deliberately makes this impossible to miss: the

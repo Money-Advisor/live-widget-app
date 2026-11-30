@@ -363,6 +363,11 @@ class FocusController:
                 "error": "" if is_info else err_text,
                 "info": err_text if is_info else "",
                 "forgotBusy": not win._forgot_btn.isEnabled(),
+                # Single sign-on (sso_sign_in.py): one button, the browser does the rest.
+                # Both read from the classic screen, which decides; isHidden, not
+                # isVisible, because the classic screen itself is hidden under Focus.
+                "sso": bool(win._sso_mode()),
+                "alt": "" if win._alt_signin_btn.isHidden() else win._alt_signin_btn.text(),
             },
             "user": {"name": (user.get("name") or user.get("email") or "").strip(),
                      "email": user.get("email") or "",
@@ -604,6 +609,8 @@ class FocusController:
         elif action == "forgot":
             win._email_edit.setText(str(p.get("email") or ""))
             win._attempt_forgot_password()
+        elif action == "altSignin":
+            win._on_alt_signin()
         elif action == "start":
             if not win._recording and not win._starting:
                 win._customer_name_edit.setText(str(p.get("name") or ""))

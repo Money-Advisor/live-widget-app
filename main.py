@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 
 from send_queue import SendQueue, AUDIO as _Q_AUDIO, CONTROL as _Q_CONTROL
 import downsample
+import sso_sign_in
 
 try:
     import pyaudiowpatch as pyaudio
@@ -56,7 +57,7 @@ from PyQt6.QtWidgets import (
     QFrame, QCheckBox, QStackedWidget, QScrollArea,
 )
 from PyQt6.QtCore import (
-    Qt, QThread, pyqtSignal,
+    Qt, QThread, QObject, pyqtSignal,
     QTimer, QEvent, QSettings, QPropertyAnimation, QEasingCurve,
     QSize, QRectF, QByteArray, pyqtProperty,
 )
@@ -447,7 +448,37 @@ def api_forgot_password(base_url: str, email: str) -> None:
     raise BackendError(f"Could not send the reset email (server error {r.status_code}).")
 
 
+# How the current session was signed in, so a renewal goes to the right place:
+# "firebase" (email and password, through the backend) or "sso" (single sign-on,
+# sso_sign_in.py, renewed at the SSO server). Set at sign-in and from QSettings
+# auth/method at start; a session from before SSO has no auth/method = "firebase".
+_session_auth = {"method": "firebase", "sso": {}}
+
+
+def set_session_auth(method: str, sso_session: "dict | None" = None) -> None:
+    sso = method == "sso" and isinstance(sso_session, dict) and bool(sso_session)
+    _session_auth["method"] = "sso" if sso else "firebase"
+    _session_auth["sso"] = dict(sso_session) if sso else {}
+
+
+def session_auth_method() -> str:
+    return _session_auth["method"]
+
+
 def api_refresh(base_url: str, refresh_token: str) -> dict:
+    """Renew the session the way it was signed in -> {token, refresh_token, expires_in}.
+    AuthError (sign out) only when the issuer of the session says it is over."""
+    if _session_auth["method"] == "sso":
+        try:
+            return sso_sign_in.refresh(_session_auth["sso"], refresh_token)
+        except sso_sign_in.SsoRejected as exc:
+            raise AuthError(str(exc))
+        except sso_sign_in.SsoError as exc:
+            raise BackendError(str(exc))
+    return _api_refresh_firebase(base_url, refresh_token)
+
+
+def _api_refresh_firebase(base_url: str, refresh_token: str) -> dict:
     """POST /auth/refresh-widget -> {token, refresh_token, expires_in}. Renews the
     session's id token from the long-lived refresh token (no password needed)."""
     try:
@@ -501,6 +532,30 @@ def api_get_me(base_url: str, token: str) -> dict:
     if r.status_code == 200:
         return r.json()
     raise BackendError(f"Could not load your profile (server error {r.status_code}).")
+
+
+def api_sso_widget_login(base_url: str, token: str) -> dict:
+    """POST /auth/sso-widget-login -> the same `user` block /auth/login-widget gives.
+    Records the sign-in on the backend (last login, the agent's activity, an invite
+    left pending), which a token from the SSO server alone would never do."""
+    try:
+        r = requests.post(
+            f"{base_url.rstrip('/')}/auth/sso-widget-login",
+            headers={"Authorization": f"Bearer {token}"}, timeout=15,
+        )
+    except requests.RequestException:
+        raise BackendError("Could not reach the server. Check your connection.")
+    if r.status_code == 200:
+        return (r.json() or {}).get("user") or {}
+    if r.status_code in (401, 403):
+        # The backend's own words: "not added to Spark Flow yet", "no access", ...
+        try:
+            detail = (r.json() or {}).get("detail")
+        except ValueError:
+            detail = None
+        raise BackendError(detail if isinstance(detail, str) and detail
+                           else "Your account doesn't have access to Spark Flow.")
+    raise BackendError(f"Login failed (server error {r.status_code}).")
 
 
 def _user_from_me(me: dict) -> dict:
@@ -624,19 +679,38 @@ class LoginWorker(QThread):
     succeeded = pyqtSignal(str, str, int, dict, dict, str)
     failed = pyqtSignal(str)
 
-    def __init__(self, base_url, email, password, parent=None):
+    def __init__(self, base_url, email, password, parent=None, sso_config=None):
         super().__init__(parent)
         self.base_url = base_url
         self.email = email
         self.password = password
+        # Single sign-on: the backend's /auth/sso-config answer. None = email/password.
+        self.sso_config = sso_config
+        # Set on an SSO sign-in: what a later renewal needs (read by _on_login_succeeded).
+        self.sso_session: dict = {}
+        self._cancel = threading.Event()
+
+    def cancel(self):
+        """Stop waiting for the browser (the screen's Cancel)."""
+        self._cancel.set()
 
     def run(self):
         try:
-            data = api_login(self.base_url, self.email, self.password)
+            if self.sso_config:
+                try:
+                    data = sso_sign_in.sign_in(self.sso_config, cancelled=self._cancel)
+                except sso_sign_in.SsoError as exc:
+                    raise BackendError(str(exc))
+                self.sso_session = data.get("session") or {}
+            else:
+                data = api_login(self.base_url, self.email, self.password)
             token = data.get("token", "")
             refresh_token = data.get("refresh_token", "") or ""
             expires_in = _as_expires_in(data.get("expires_in"))
-            user = data.get("user", {}) or {}
+            if self.sso_config and token:
+                user = api_sso_widget_login(self.base_url, token)
+            else:
+                user = data.get("user", {}) or {}
             if not token:
                 raise BackendError("Server did not return a session token.")
             resp = api_get_config(self.base_url, token)
@@ -681,6 +755,35 @@ class RefreshWorker(QThread):
             self.failed.emit(str(e))
         except Exception as e:
             self.failed.emit(f"Unexpected error: {e}")
+
+
+class SsoConfigFetch(QObject):
+    """Asks the backend whether the sign-in screen offers single sign-on, off the UI
+    thread, and hands the answer to the UI thread through `loaded` (None when the
+    backend can't be reached: the screen then stays as it is).
+
+    A daemon thread, not a QThread, on purpose. This starts by itself every time the
+    sign-in screen comes up, and a QThread still running when its window is destroyed
+    aborts the whole process ("QThread: Destroyed while thread is still running") -
+    found 25 Nov when a test window was dropped while its fetch to a closed port was
+    still in Windows' ~2 s connect retry. A daemon thread can outlive the window or the
+    app harmlessly; a signal whose receiver is gone is simply not delivered."""
+    loaded = pyqtSignal(object)
+
+    def start(self, base_url: str) -> threading.Thread:
+        def run():
+            try:
+                cfg = sso_sign_in.fetch_config(base_url)
+            except Exception as exc:                   # noqa: BLE001 - never kill the screen
+                print(f"[sso] sign-in options not loaded ({exc})")
+                cfg = None
+            try:
+                self.loaded.emit(cfg)                  # queued to the UI thread
+            except RuntimeError:
+                pass                                   # the window is gone
+        thread = threading.Thread(target=run, name="sso-config", daemon=True)
+        thread.start()
+        return thread
 
 
 class DepartmentChoicesWorker(QThread):
@@ -745,6 +848,12 @@ class ValidateWorker(QThread):
     """
     # config, etag, user, token, refresh_token, expires_in  (config={} on 304)
     valid = pyqtSignal(dict, str, dict, str, str, int)
+    # The renewal worked (token, refresh_token, expires_in) - sent at once, whatever
+    # the validation then says. A single sign-on server issues a NEW refresh token on
+    # every renewal and refuses the old one: dropping it because the backend was
+    # briefly unreachable (a deploy's ~90 s) would sign the agent out at the next
+    # renewal (found in review, 25 Nov).
+    renewed = pyqtSignal(str, str, int)
     invalid = pyqtSignal()          # credentials really are dead -> sign out
     unreachable = pyqtSignal(str)   # transient -> keep the session, retry later
 
@@ -769,6 +878,7 @@ class ValidateWorker(QThread):
                 refresh_token = data.get("refresh_token") or refresh_token
                 expires_in = _as_expires_in(data.get("expires_in"))
                 refreshed = True
+                self.renewed.emit(token, refresh_token, expires_in)
             except AuthError as exc:
                 # The one path that legitimately signs an agent out. Log it: an
                 # unexplained sign-out is impossible to support otherwise.
@@ -6589,6 +6699,18 @@ class MainWindow(QMainWindow):
         # Long-lived refresh token + when the id token expires, for silent renewal
         # so an idle widget never gets logged out mid-shift.
         self._refresh_token: str = self._settings.value("auth/refresh_token", "") or ""
+        # How that session was signed in (single sign-on, or email and password), so a
+        # renewal goes to the right place. No auth/method = a session from before SSO.
+        set_session_auth(self._settings.value("auth/method", "firebase") or "firebase",
+                         _load_json_setting(self._settings, "auth/sso_session"))
+        # The backend's last /auth/sso-config answer (sso_sign_in.py), so the sign-in
+        # screen is right at once; refreshed whenever the screen is shown. With none,
+        # or SSO off for the widget, the screen is exactly the email/password one.
+        self._sso_cfg: dict = _load_json_setting(self._settings, "auth/sso_config")
+        self._sso_use_password: bool = False   # the agent chose email/password instead
+        self._sso_cfg_fetch = SsoConfigFetch(self)
+        self._sso_cfg_fetch.loaded.connect(self._on_sso_config)
+        self._sso_cfg_thread: "threading.Thread | None" = None
         self._token_expiry: float = 0.0        # epoch secs; 0 = unknown -> refresh soon
         self._refresh_inflight: bool = False
         self._refresh_worker: "RefreshWorker | None" = None
@@ -6886,6 +7008,21 @@ class MainWindow(QMainWindow):
         self._forgot_btn.clicked.connect(self._attempt_forgot_password)
         c.addWidget(self._forgot_btn, 0, Qt.AlignmentFlag.AlignHCenter)
 
+        # ── Single sign-on: switch sign-in kind / Cancel (sso_sign_in.py) ──
+        # Hidden unless the backend offers SSO in the widget; a hidden widget takes no
+        # room, so without SSO this screen is exactly what it was.
+        self._alt_signin_btn = QPushButton("")
+        self._alt_signin_btn.setObjectName("altsignin")
+        self._alt_signin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._alt_signin_btn.setFlat(True)
+        self._alt_signin_btn.setStyleSheet(
+            "QPushButton#altsignin { background:transparent; border:none; color:#93B4FF;"
+            f" font-size:12px; font-family:{FF}; padding:8px 0 0 0; }}"
+            "QPushButton#altsignin:hover { color:#C7D8FF; text-decoration:underline; }")
+        self._alt_signin_btn.clicked.connect(self._on_alt_signin)
+        self._alt_signin_btn.hide()
+        c.addWidget(self._alt_signin_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+
         # ── Error line ────────────────────────────────────────
         self._login_error = QLabel("")
         self._login_error.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -6900,7 +7037,75 @@ class MainWindow(QMainWindow):
         v.addStretch()
         v.addLayout(center)
         v.addStretch()
+        self._apply_signin_mode()
         return page
+
+    # ── Single sign-on on the sign-in screen (sso_sign_in.py) ──────────────
+    def _sso_offered(self) -> bool:
+        return sso_sign_in.widget_offered(self._sso_cfg)
+
+    def _sso_mode(self) -> bool:
+        """Is the screen showing the company-account sign-in (rather than email and
+        password)? Passwords switched off on the backend leave no choice."""
+        if not self._sso_offered():
+            return False
+        return not (self._sso_use_password and self._sso_cfg.get("password_sign_in", True))
+
+    def _sso_busy(self) -> bool:
+        """Waiting for the browser. Read from the screen's own busy state, not the
+        thread: a finished worker can still be running for a moment after it reported,
+        and its Cancel must not linger on the screen after a failure."""
+        w = getattr(self, "_login_worker", None)
+        return bool(not self._signin_btn.isEnabled() and getattr(w, "sso_config", None))
+
+    def _apply_signin_mode(self) -> None:
+        """Show the sign-in screen the backend asked for. Without SSO offered: the
+        email/password screen exactly as before (the extra link hidden)."""
+        sso = self._sso_mode()
+        for w in (self._email_edit, self._pw_edit, self._forgot_btn):
+            w.setVisible(not sso)
+        busy = not self._signin_btn.isEnabled()
+        if sso:
+            self._signin_btn.setText("Finish signing in in your browser…" if busy
+                                     else "Sign in with your company account")
+        else:
+            self._signin_btn.setText("Signing in…" if busy else "Sign In")
+        if self._sso_busy():
+            alt = "Cancel"
+        elif not self._sso_offered() or busy:
+            alt = ""
+        elif sso:
+            alt = ("Sign in with email and password instead"
+                   if self._sso_cfg.get("password_sign_in", True) else "")
+        else:
+            alt = "Sign in with your company account instead"
+        self._alt_signin_btn.setText(alt)
+        self._alt_signin_btn.setVisible(bool(alt))
+
+    def _on_alt_signin(self) -> None:
+        if self._sso_busy():
+            self._login_worker.cancel()     # the worker stops waiting and reports "cancelled"
+            return
+        self._sso_use_password = self._sso_mode()
+        self._login_error.setText("")
+        self._apply_signin_mode()
+
+    def _refresh_sso_config(self) -> None:
+        """Ask the backend (again) whether to offer SSO; the screen follows the answer."""
+        if self._sso_cfg_thread is not None and self._sso_cfg_thread.is_alive():
+            return
+        base = (self._api_edit.text().strip() if hasattr(self, "_api_edit") else "") or self._api_base
+        self._sso_cfg_thread = self._sso_cfg_fetch.start(base)
+
+    def _on_sso_config(self, cfg) -> None:
+        if not isinstance(cfg, dict):
+            return                      # unreachable: keep the screen as it is
+        self._sso_cfg = cfg
+        try:
+            self._settings.setValue("auth/sso_config", json.dumps(cfg))
+        except Exception:
+            pass
+        self._apply_signin_mode()
 
     def _style_placeholder(self, edit: QLineEdit):
         pal = edit.palette()
@@ -6958,6 +7163,14 @@ class MainWindow(QMainWindow):
         # red so a failed login after a reset request isn't rendered as success.
         self._login_error.setStyleSheet(
             f"color:#FCA5A5; font-size:13px; font-family:{FF};")
+        if self._sso_mode():
+            # Single sign-on: the browser opens on the company sign-in page.
+            if self._sso_busy():
+                return
+            self._set_login_busy(True)
+            self._on_login_requested("", "", True, sso_config=dict(self._sso_cfg))
+            self._apply_signin_mode()       # shows Cancel while the browser is open
+            return
         email = self._email_edit.text().strip()
         password = self._pw_edit.text()
         if not email or not password:
@@ -6972,6 +7185,8 @@ class MainWindow(QMainWindow):
         self._signin_btn.setText("Signing in…" if busy else "Sign In")
         if busy:
             self._login_error.setText("")
+        if self._sso_offered():
+            self._apply_signin_mode()       # the SSO wording, and the link's state
 
     # ── Main page (front card + summary + settings + pill) ────
     def _build_main_page(self) -> QWidget:
@@ -7275,17 +7490,31 @@ class MainWindow(QMainWindow):
         return page
 
     # ── Login handling ────────────────────────────────────────
-    def _on_login_requested(self, email: str, password: str, remember: bool = True):
+    def _on_login_requested(self, email: str, password: str, remember: bool = True,
+                            sso_config: "dict | None" = None):
         # `remember` is vestigial — the session is ALWAYS persisted now (sign in once).
         base = self._api_edit.text().strip() or self._api_base
         self._api_base = base
-        self._login_worker = LoginWorker(base, email, password)
+        self._login_worker = (LoginWorker(base, email, password, sso_config=sso_config) if sso_config
+                              else LoginWorker(base, email, password))
         self._login_worker.succeeded.connect(self._on_login_succeeded)
         self._login_worker.failed.connect(self._on_login_failed)
         self._login_worker.start()
 
     def _on_login_succeeded(self, token: str, refresh_token: str, expires_in: int,
                             user: dict, config: dict, etag: str):
+        # Remember how this session was signed in, so renewals (and the next start)
+        # go to the right place: the SSO server, or the backend for email/password.
+        worker = getattr(self, "_login_worker", None)
+        sso_session = getattr(worker, "sso_session", None) or {}
+        if sso_session:
+            set_session_auth("sso", sso_session)
+            self._settings.setValue("auth/method", "sso")
+            self._settings.setValue("auth/sso_session", json.dumps(sso_session))
+        else:
+            set_session_auth("firebase")
+            self._settings.remove("auth/method")
+            self._settings.remove("auth/sso_session")
         self._set_auth_tokens(token, refresh_token, expires_in)
         self._set_user(user or {})
         self._apply_config(config, etag)
@@ -7325,6 +7554,12 @@ class MainWindow(QMainWindow):
     def _maybe_refresh_token(self) -> None:
         """Timer hook: renew the token in the background if it's near expiry."""
         if not self._token_needs_refresh():
+            return
+        v = getattr(self, "_validate_worker", None)
+        if v is not None and v.isRunning():
+            # The start-up check is renewing with the same refresh token right now. A
+            # single sign-on server takes each refresh token once: two renewals at the
+            # same time would see the second refused, and the agent signed out.
             return
         self._refresh_inflight = True
         self._refresh_worker = RefreshWorker(self._api_base, self._refresh_token)
@@ -7372,6 +7607,7 @@ class MainWindow(QMainWindow):
                 pass
         self._validate_worker = ValidateWorker(
             self._api_base, self._token, etag, self._refresh_token)
+        self._validate_worker.renewed.connect(self._set_auth_tokens)
         self._validate_worker.valid.connect(self._on_validate_ok)
         self._validate_worker.invalid.connect(self._on_validate_bad)
         self._validate_worker.unreachable.connect(self._on_validate_unreachable)
@@ -7508,6 +7744,7 @@ class MainWindow(QMainWindow):
         self._settings.remove("auth/token")
         self._settings.remove("auth/refresh_token")
         self._settings.remove("auth/user")
+        self._forget_sso_session()
         self._token = ""
         self._refresh_token = ""
         self._user = {}
@@ -7625,6 +7862,7 @@ class MainWindow(QMainWindow):
         self._settings.remove("auth/token")
         self._settings.remove("auth/refresh_token")
         self._settings.remove("auth/user")
+        self._forget_sso_session()
         self._token = ""
         self._refresh_token = ""
         self._token_expiry = 0.0
@@ -7700,6 +7938,8 @@ class MainWindow(QMainWindow):
         self._settings.setValue("ws/url", self._ws_url)
         self._stop_rescan_poll()
         self._show_front()
+        if not self._token:
+            self._refresh_sso_config()      # another backend may offer SSO differently
 
     # ── Tray ──────────────────────────────────────────────────
     # ── Sticky sign-out ──────────────────────────────────────────────────────
@@ -7717,10 +7957,22 @@ class MainWindow(QMainWindow):
     # into our window. Raising without focus is unmissable but harmless.
     RESURFACE_MS = 60_000          # if it gets buried, come back a minute later
 
+    def _forget_sso_session(self) -> None:
+        """Signed out: the next sign-in decides afresh how this widget signs in, and the
+        screen offers the company account first again (if the backend offers it)."""
+        self._settings.remove("auth/method")
+        self._settings.remove("auth/sso_session")
+        set_session_auth("firebase")
+        self._sso_use_password = False
+
     def _enter_logged_out_mode(self, reason: str = ""):
         """Make the sign-out impossible to miss. Idempotent."""
         self._logged_out_sticky = True
         self._stack.setCurrentWidget(self._page_login)
+        # Whether to offer single sign-on is the backend's call; ask it each time the
+        # sign-in screen comes up (sso_sign_in.py). Off or unreachable = no change.
+        self._apply_signin_mode()
+        self._refresh_sso_config()
         self._surface_login_window()
         if not getattr(self, "_resurface_timer", None):
             self._resurface_timer = QTimer(self)
@@ -8960,6 +9212,13 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
         self._stop_control_connection()
+        # Quit while the browser sign-in is waiting: stop the wait first. The worker
+        # can wait up to 5 minutes, and a QThread still running when the app ends
+        # aborts the process.
+        w = getattr(self, "_login_worker", None)
+        if w is not None and getattr(w, "sso_config", None) and w.isRunning():
+            w.cancel()
+            w.wait(7000)
         _end_pyaudio(self._pa)
         QApplication.quit()
 

@@ -35,6 +35,36 @@ Tokens last an hour. `_needs_token_refresh()` decides when to renew, and
 `RefreshWorker` does it on a worker thread. A refresh that fails puts the widget into
 sticky sign-out rather than letting it fail quietly.
 
+### Single sign-on (built 25 Nov 2026, off until the backend offers it)
+
+Nooh's SingleSso, the company sign-in server (staff use their Microsoft account).
+`sso_sign_in.py` holds all of it; `main.py` only has small hooks.
+
+- **Whether to offer it** is the backend's call: the sign-in screen asks
+  `GET /auth/sso-config` each time it comes up (and remembers the answer in
+  `auth/sso_config`), and switches only when it says `widget: true`. An older or
+  unreachable backend changes nothing. The fetch is a daemon thread reporting through a
+  signal, not a QThread: it starts by itself, and a QThread still running when its
+  window goes aborts the whole process.
+- **Sign-in:** the agent's browser opens on the SSO server's sign-in page (from its
+  `.well-known/openid-configuration`, its certificate checked against the Windows store as
+  well as requests' own list - Avast re-signs it on office PCs); the widget waits on
+  `http://127.0.0.1:53682/callback` (up to 5 minutes, cancellable from the screen) and
+  swaps the one-time code for tokens with PKCE - no secret in the widget. Then
+  `POST /auth/sso-widget-login` records the sign-in (last login, activity, a pending
+  invite) and returns the same `user` block as `/auth/login-widget`.
+- **Renewal** goes the way the session was signed in (`auth/method` = `sso`, with
+  `auth/sso_session` = the token endpoint and client id): SSO sessions renew at the SSO
+  server; sessions from before SSO, and email/password ones, through
+  `/auth/refresh-widget` as before. Only the SSO server's own `invalid_grant` /
+  `invalid_client` / `unauthorized_client` signs the agent out; a proxy's 403 page, network
+  trouble and 5xx keep the session. The SSO server hands out a new refresh token at each
+  renewal and refuses the old one, so a renewal made at start-up is kept even if the
+  backend is then unreachable, and no timed renewal runs while the start-up one does.
+- While the backend still allows passwords, the screen offers "Sign in with email and
+  password instead" (and back). Register `sparkflow-widget`: native/public, PKCE,
+  redirect `http://127.0.0.1:53682/callback`, refresh tokens on, API `sparkflow-api`.
+
 ### Configuration caching, with ETags
 
 `GET /api/widget/config` returns an `ETag`. The widget stores it as `config/etag`
