@@ -180,7 +180,9 @@ mirror image of the recording server, which is asyncio-only.
 ```
 main thread (Qt event loop)
 ├── every widget, every paint, every UI state change
-├── ControlConnection      (QThread)  persistent socket to the recording server
+├── ControlConnection      (QThread)  persistent socket to the recording server;
+│                                     logs connect / lost / can't reach and each
+│                                     dialer_* message as it arrives (9W1a)
 ├── AudioStreamer          (threads)  per call: ws-receiver, and ws-sender, the ONE
 │                                     thread that sends a live call's frames (GF1)
 ├── RecordingThread        (QThread)  one per device: reads the sound, queues it

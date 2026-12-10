@@ -951,15 +951,48 @@ class StartCallWorker(QThread):
         self.connected.emit()
 
 
+# 9W1a (10 Dec 2026): what the dialer sends each widget, in widget.log. Bilal's 7 Dec
+# lost calls could not be traced because nothing here said whether a start ever
+# arrived, or what the widget did with it. Only these fields are written - never the
+# customer's name (the line says whether one came, not what it is).
+_DIALER_LOG_FIELDS = (("lead", "lead_id"), ("ref", "customer_reference"),
+                      ("campaign", "campaign_id"), ("dept", "department"),
+                      ("direction", "call_direction"), ("transfer", "is_transfer"),
+                      ("reason", "reason"))
+
+
+def _log_value(value) -> str:
+    """One value on one log line: no line breaks, at most 40 characters, '-' if none."""
+    text = " ".join(str(value).split()) if value is not None else ""
+    return (text[:40] + "...") if len(text) > 40 else (text or "-")
+
+
+def dialer_log_line(msg: dict) -> str:
+    """The widget.log line for one dialer message as it arrives."""
+    parts = [f"{label}={_log_value(msg.get(key))}" for label, key in _DIALER_LOG_FIELDS]
+    parts.append("name=" + ("given" if str(msg.get("customer_name") or "").strip() else "none"))
+    return f"[dialer] {_stamp()} got {_log_value(msg.get('type'))} " + " ".join(parts)
+
+
+class _NotIdentified(Exception):
+    """The recording server answered `identify` with something other than identified."""
+
+
 class ControlConnection(QThread):
     """Persistent login-time WebSocket. It `identify`s the agent so the dialer can
     reach an IDLE widget (registers in the server's agent index) and forwards
     inbound control messages (dialer_activate / dialer_stop) to the widget. It
     does NO recording/session — that's the per-call AudioStreamer. Reconnects with
-    a short backoff so the widget stays reachable across drops/server restarts."""
+    a short backoff so the widget stays reachable across drops/server restarts.
+
+    9W1a: it says so in widget.log when it connects, loses the connection, or cannot
+    connect (the first failure, then every _STILL_FAILING_EVERY tries), and logs each
+    dialer message as it arrives - before the UI thread sees it, so a widget whose
+    window was busy still shows the start reached it."""
     message = pyqtSignal(dict)
 
     _BACKOFF_SECONDS = 3.0
+    _STILL_FAILING_EVERY = 100            # ~5 minutes at the 3 s backoff
 
     def __init__(self, server_url, client_id, agent_id, agent_email, parent=None):
         super().__init__(parent)
@@ -969,6 +1002,7 @@ class ControlConnection(QThread):
         self.agent_email = agent_email
         self._stop = threading.Event()
         self._ws = None
+        self._fails = 0                   # failed tries since the last connection
 
     def _serve_once(self):
         """One connect → identify → receive-until-error pass (no reconnect)."""
@@ -992,23 +1026,36 @@ class ControlConnection(QThread):
                 # whole shift, rather than the per-call stream.
                 "app_version": APP_VERSION,
             }))
-            if json.loads(ws.recv()).get("status") != "identified":
+            status = json.loads(ws.recv()).get("status")
+            if status != "identified":
+                # A failed try in widget.log (said once, not every 3 s), then as before.
+                self._note_failure(_NotIdentified(f"the server answered {_log_value(status)}"))
                 return   # server didn't accept us — let run() back off + retry
+            after = (f" (after {self._fails} failed tr{'y' if self._fails == 1 else 'ies'})"
+                     if self._fails else "")
+            self._fails = 0
+            print(f"[control] {_stamp()} connected - the dialer can reach this widget{after}")
             ws.settimeout(1.0)
             while not self._stop.is_set():
                 try:
                     raw = ws.recv()
                 except _websocket.WebSocketTimeoutException:
                     continue                 # idle tick — re-check stop flag
-                except Exception:
+                except Exception as exc:
+                    if not self._stop.is_set():
+                        print(f"[control] {_stamp()} connection lost ({type(exc).__name__}) - "
+                              f"reconnecting; the dialer cannot reach this widget until then")
                     break                    # dropped — reconnect
                 if not raw:
                     continue
                 try:
                     msg = json.loads(raw)
                 except (json.JSONDecodeError, TypeError, ValueError):
+                    print(f"[control] {_stamp()} a message that is not JSON was ignored")
                     continue
                 if isinstance(msg, dict):
+                    if str(msg.get("type") or "").startswith("dialer_"):
+                        print(dialer_log_line(msg))
                     self.message.emit(msg)
         finally:
             try:
@@ -1020,10 +1067,24 @@ class ControlConnection(QThread):
         while not self._stop.is_set():
             try:
                 self._serve_once()
-            except Exception:
-                pass                         # connect failed — back off + retry
+            except Exception as exc:
+                self._note_failure(exc)      # connect failed — back off + retry
             if not self._stop.is_set():
                 self._stop.wait(self._BACKOFF_SECONDS)
+
+    def _note_failure(self, exc):
+        """A failed try in widget.log: the first after a connection (or ever), then one
+        line every _STILL_FAILING_EVERY tries - never one every 3 seconds."""
+        if self._stop.is_set():
+            return
+        self._fails += 1
+        if self._fails == 1:
+            print(f"[control] {_stamp()} cannot reach the recording server "
+                  f"({type(exc).__name__}: {_log_value(exc)}) - the dialer cannot start calls "
+                  f"on this widget until it does; trying every {self._BACKOFF_SECONDS:g} s")
+        elif self._fails % self._STILL_FAILING_EVERY == 0:
+            print(f"[control] {_stamp()} still cannot reach the recording server "
+                  f"({self._fails} tries)")
 
     def stop(self):
         self._stop.set()
@@ -8346,9 +8407,12 @@ class MainWindow(QMainWindow):
         # require_name=True for the manual Start button (agent must type a name);
         # the dialer auto-start passes False (name is blank, resolved via CRM).
         if not self._token:
+            print(f"[start] {_stamp()} not started - not signed in")
             self._stack.setCurrentWidget(self._page_login)
             return
         if not self._mic_devices or not self._spk_devices:
+            print(f"[start] {_stamp()} not started - no "
+                  f"{'microphone' if not self._mic_devices else 'speaker'} device found")
             QMessageBox.warning(
                 self, "No Devices",
                 "At least one required audio device was not found.\n"
@@ -8369,6 +8433,8 @@ class MainWindow(QMainWindow):
         fields_hidden = bool(self._config.get("hide_customer_fields", False))
         if fields_hidden:
             if not reference_id:
+                print(f"[start] {_stamp()} not started - no reference (customer fields are "
+                      f"hidden for this team, so it must come from the dialer)")
                 QMessageBox.information(
                     self, "Start from the dialer",
                     "Customer details are managed by the dialer for your team.\n"
@@ -8383,6 +8449,8 @@ class MainWindow(QMainWindow):
         # Reference ID is always required. Customer Name is required for the
         # manual flow, but optional for dialer auto-start (resolved via CRM).
         if missing:
+            print(f"[start] {_stamp()} not started - "
+                  f"{'customer name or reference' if require_name else 'reference'} missing")
             QMessageBox.warning(
                 self, "Missing Info",
                 "Please fill in Customer Name and Reference ID before starting a recording."
@@ -8393,6 +8461,7 @@ class MainWindow(QMainWindow):
 
         # Guard against double-launch while a connection is already in flight.
         if self._starting:
+            print(f"[start] {_stamp()} not started - a call is already connecting")
             return
 
         # Never re-enumerate/recreate PyAudio during a live recording.
@@ -8820,12 +8889,19 @@ class MainWindow(QMainWindow):
         elif mtype == "dialer_stop":
             # Mirror the Stop button. Ignore if not on a call.
             if self._recording:
+                print(f"[dialer] {_stamp()} stop -> ending the call")
                 self._stop_recording()
+            else:
+                print(f"[dialer] {_stamp()} stop ignored - not recording")
         elif mtype == "dialer_pause":
             # Future: dialer-driven PCI pause. Same state machine as the manual
             # button, so manual and dialer control never fight.
+            print(f"[dialer] {_stamp()} pause - "
+                  f"{'on a call' if self._recording else 'not on a call, nothing to pause'}")
             self._set_paused(True)
         elif mtype == "dialer_resume":
+            print(f"[dialer] {_stamp()} resume - "
+                  f"{'on a call' if self._recording else 'not on a call, nothing to resume'}")
             self._set_paused(False)
         # Unknown types are ignored quietly.
 
@@ -8960,10 +9036,13 @@ class MainWindow(QMainWindow):
         if self._starting:
             # A call is connecting: this start waits for it (the newest wins),
             # then ends it or follows it - _on_call_connected / _on_call_failed.
+            print(f"[dialer] {_stamp()} start queued - the previous call is still connecting; "
+                  f"this one follows it")
             self._queued_activate = msg
             return
         if self._recording:
             if self._same_dialer_call(msg):
+                print(f"[dialer] {_stamp()} start ignored - the same call is already recording")
                 return
             print("[dialer] a new call while recording - ending the old one first")
             self._end_superseded_call()
@@ -8971,6 +9050,8 @@ class MainWindow(QMainWindow):
         # a default/wrong device — surface the setup overlay and bail. The dialer
         # re-fires on the next call once setup is done.
         if _needs_mic_gate(self._token, self._settings.value("audio/mic_name", "") or ""):
+            print(f"[dialer] {_stamp()} start NOT recorded - no microphone chosen yet "
+                  f"(the setup screen is shown)")
             self._show_window()
             self._show_mic_gate()
             return
@@ -9010,6 +9091,7 @@ class MainWindow(QMainWindow):
         self._show_window()
         # Reuse the SAME start path as the manual button — no parallel logic. The
         # name may be blank (if the CRM lookup found nothing), so don't require it.
+        print(f"[dialer] {_stamp()} start -> starting the recording")
         self._start_recording(require_name=False)
 
     def _close_finished_streamer(self):

@@ -150,6 +150,36 @@ thing an agent can give you.
 Then check the dashboard's **Agents** page: is that agent online, and what build are
 they on? Those two facts eliminate most of the possibilities immediately.
 
+## "The dialer started a call and nothing was recorded"
+
+From the next widget after 2.9.70 (9W1a, 10 Dec 2026) `widget.log` says what the dialer
+sent and what the widget did with it. Before, none of this was logged, and Bilal's
+7 Dec lost calls could not be traced. Each line carries the time to the millisecond:
+
+```
+[control] 09:01:12.004 connected - the dialer can reach this widget
+[dialer] 09:14:03.551 got dialer_activate lead=L-77 ref=441902 campaign=ADVICE dept=sfm direction=outbound transfer=False reason=- name=given
+[dialer] 09:14:03.560 start -> starting the recording
+[dialer] 09:31:40.118 got dialer_stop lead=L-77 ref=441902 ... name=given
+[dialer] 09:31:40.120 stop -> ending the call
+```
+
+- No `got dialer_activate` at the call's time = the start never reached the widget:
+  look at the `[control]` lines around it (`connection lost`, `cannot reach the
+  recording server ... trying every 3 s`, `still cannot reach ... (N tries)`), then at
+  the api's `dialer_events` row (`widget_notified`).
+- A `got` line with no decision after it = the widget's window was busy (a message box
+  open?) - the line is written on the connection's own thread, before the window sees it.
+- The decision says why a start was not recorded: `start queued` (the last call was
+  still connecting), `start ignored - the same call is already recording`, `start NOT
+  recorded - no microphone chosen yet`, and from the start itself `[start] ... not
+  started - not signed in` / `no microphone device found` / `reference missing` /
+  `no reference (customer fields are hidden ...)` / `a call is already connecting`.
+- `stop ignored - not recording`: the end came when no call was on.
+
+Only the call's ids are logged (lead, reference, campaign, department) - never the
+customer's name: `name=given` / `name=none` says only whether one came.
+
 ## "The card flashed" or "the card came late"
 
 From 2.9.52 every `[recv]` line carries the wall-clock time to the millisecond,
