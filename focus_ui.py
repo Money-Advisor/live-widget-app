@@ -467,6 +467,15 @@ class FocusController:
             if not isinstance(msg, dict):
                 return
             t = msg.get("type")
+            if t == "session_summary":
+                # CR3 (Bilal, 14 Dec): a missed check's why, where the server had one
+                # written. The classic card is fed by MainWindow; this only adds the why.
+                self._summary_why = {str(info.get("label") or ""): str(info.get("why") or "")
+                                     for info in (msg.get("check_info") or {}).values()
+                                     if isinstance(info, dict) and info.get("why")}
+                if self._add_summary_whys():
+                    self._send({"kind": "summary", "data": self.summary})
+                return
             if t in self.FORWARD_WHEN_RECORDING:
                 # The classic rule (_handle_server_message): the server's last
                 # fragments land after the call has stopped, and nothing about a
@@ -481,6 +490,22 @@ class FocusController:
             self._send({"kind": "msg", "data": msg})
         except Exception as exc:  # noqa: BLE001
             print(f"[focus] message not forwarded ({type(exc).__name__}: {exc})")
+
+    def _add_summary_whys(self):
+        """Put the server's why on each missed row of the summary, by its label. True when
+        one was added. Whichever arrives first - the summary or its message - the second
+        one adds them."""
+        whys = getattr(self, "_summary_why", None) or {}
+        s = self.summary
+        if not whys or not isinstance(s, dict) or not s.get("missed"):
+            return False
+        added = False
+        for row in s["missed"]:
+            why = whys.get(row.get("label") or "")
+            if why and row.get("why") != why:
+                row["why"] = why
+                added = True
+        return added
 
     @staticmethod
     def _card_keys(msg):
@@ -557,9 +582,11 @@ class FocusController:
             self.summary = {"mode": "score", "score": main.score_fraction(score),
                             "covered": _norm_items(covered), "missed": _norm_items(missed),
                             "duration": int(duration_seconds or 0), "saved": False}
+            self._add_summary_whys()
 
         def on_pending(duration_seconds):
             self.summary = {"mode": "pending", "duration": int(duration_seconds or 0)}
+            self._summary_why = {}           # never an earlier call's
 
         def on_saved_only(duration_seconds):
             self.summary = {"mode": "saved_only", "duration": int(duration_seconds or 0), "saved": False}
@@ -631,6 +658,7 @@ class FocusController:
                 self._send({"kind": "summary", "data": self.summary})
             else:
                 self.summary = None
+                self._summary_why = {}
                 win._on_new_call()
         elif action == "deptAnswer":
             if hasattr(win, "answer_department"):

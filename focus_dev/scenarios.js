@@ -440,5 +440,51 @@
   S['live-silent-strip-paused'] = { size: [64, 900], steps: [live({ elapsed: 610 }), stage(), SILENT, live({ paused: true, elapsed: 615 })],
     clicks: ['[data-act="collapse"]'] };
 
+  // CR3 (Bilal, 14 Dec 2026): the why lines, as the server sends them with
+  // WHY_LINES_DEPARTMENTS on (live_rulebook_call._cr3_live). Sample words only.
+  var CARD_AFFORD_WHY = Object.assign({}, CARD_AFFORD, { why_line: 'Fired: the advisor put a food figure in before the client gave their own.',
+    heard: { at: 742, who: 'agent', words: 'shall we put 320 for food' } });
+  var CARD_CTAX_WHY = Object.assign({}, CARD_CTAX, { why_line: 'Fired: the client gave two council tax figures and neither was settled.',
+    heard: { at: 701, who: 'customer', words: 'it’s 120, or maybe 135 now' } });
+  var DR_SECTIONS = [{ key: 'DR_VULN', label: 'Vulnerability', done: 6, total: 6, current: false },
+    { key: 'DR_INCOME', label: 'Income', done: 4, total: 5, current: false },
+    { key: 'DR_SPENDING', label: 'Spending', done: 9, total: 10, current: false },
+    { key: 'DR_AFF', label: 'Affordability', done: 1, total: 3, current: true },
+    { key: 'DR_SOL', label: 'Solutions', done: 0, total: 8, current: false }];
+  var DR_CHECK = { id: 'dr.inc_other_income', label: 'Other income asked, benefits included', section_label: 'Income',
+    prompt: 'Ask about any other income, naming benefits such as Universal Credit, child benefit or PIP.', missing_parts: [],
+    why_line: 'Showing because: the drafter asked about other money but did not mention benefits.',
+    heard: { at: 485, who: 'agent', words: 'Anything else coming in at all?' } };
+  var DR_REOPEN = { id: 'dr.aff_confirmed', label: 'DI given and affordability asked', section: 'DR_AFF', section_label: 'Affordability',
+    at: 1430, ticked_at: 1380, why: 'Re-opened: the DI changed from £205 to £185.', quote: 'Oh, the gas has gone up, it’s more like a hundred and eighty now.',
+    who: 'customer', when: 'the DI changes', done: false, needed: 'Give them the disposable income and ask if it’s affordable.' };
+  var DR_AFF_CHECKS = [
+    { id: 'dr.aff_confirmed', label: 'DI given and affordability asked', done: false, severity: 'critical', evidence: null, prompt: 'Give them the disposable income and ask if it’s affordable.', missing_parts: [], parts: [], urgent: false, section_label: 'Affordability' },
+    { id: 'dr.aff_change_anything', label: 'Want to change anything / happy with everything', done: true, severity: 'critical', evidence: 'Is there anything you’d like to change, or are you happy with it all?', prompt: null, missing_parts: [], parts: [], urgent: false, section_label: 'Affordability',
+      why_line: 'Ticked: the drafter asked if the client wanted to change anything and the client was happy.' },
+    { id: 'dr.aff_payment', label: 'Payment date agreed', done: false, severity: 'critical', evidence: null, prompt: 'Agree the date the first payment goes out.', missing_parts: [], parts: [], urgent: false, section_label: 'Affordability' }];
+  function drStage(extra) {
+    return stage(Object.assign({ stage: 'DR_AFF', sections: DR_SECTIONS, section_checks: DR_AFF_CHECKS, still_to_do: [], warnings: [],
+      open_criticals: [DR_CHECK], reopened: [DR_REOPEN], counts_checks: true, trigger_actions: [CARD_AFFORD_WHY] }, extra || {}));
+  }
+  // SFM: the why on cards only.
+  S['cr3-sfm-card'] = { size: [360, 900], steps: [live({ elapsed: 760 }), stage({ trigger_actions: [CARD_AFFORD_WHY] }), ieMsg('income')] };
+  S['cr3-sfm-card-off'] = { size: [360, 900], steps: [live({ elapsed: 760 }), stage({ trigger_actions: [CARD_AFFORD] }), ieMsg('income')] };
+  S['cr3-sfm-two'] = { size: [360, 900], steps: [live({ elapsed: 790 }), stage({ trigger_actions: [CARD_AFFORD_WHY] }), stage({ trigger_actions: [CARD_AFFORD_WHY, CARD_CTAX_WHY] }), ieMsg('expenditure')] };
+  // Drafters: the card first, then the re-opened check, then the check card.
+  S['cr3-dr-live'] = { size: [360, 900], steps: [live({ elapsed: 1450 }), drStage(), ieMsg('expenditure')] };
+  S['cr3-dr-reopened'] = { size: [360, 900], steps: [live({ elapsed: 1450 }), drStage(), ieMsg('expenditure')], clicks: ['[data-k="re:dr.aff_confirmed"]'] };
+  S['cr3-dr-check'] = { size: [360, 900], steps: [live({ elapsed: 1450 }), drStage(), ieMsg('expenditure')], clicks: ['[data-k="missed:dr.inc_other_income"]'] };
+  S['cr3-dr-check-only'] = { size: [360, 900], steps: [live({ elapsed: 1450 }), drStage({ trigger_actions: [], reopened: [] }), ieMsg('expenditure')] };
+  S['cr3-dr-check-off'] = { size: [360, 900], steps: [live({ elapsed: 1450 }), stage({ stage: 'DR_AFF', sections: DR_SECTIONS, section_checks: DR_AFF_CHECKS.map(function (c) { var x = Object.assign({}, c); delete x.why_line; return x; }), still_to_do: [], warnings: [],
+      open_criticals: [{ id: DR_CHECK.id, label: DR_CHECK.label, section_label: DR_CHECK.section_label, prompt: DR_CHECK.prompt, missing_parts: [] }] }), ieMsg('expenditure')] };
+  S['cr3-dr-checklist'] = { size: [360, 900], steps: [live({ elapsed: 1450 }), drStage({ section_checks: DR_AFF_CHECKS.concat([Object.assign({}, DR_CHECK, { done: false, severity: 'critical', parts: [], urgent: false })]) }), ieMsg('expenditure')], clicks: ['[data-v="list"]'] };
+  S['cr3-dr-strip'] = { size: [64, 900], steps: [live({ elapsed: 1450 }), drStage({ trigger_actions: [] }), ieMsg('expenditure')], clicks: ['[data-act="collapse"]'] };
+  S['cr3-summary-why'] = { size: [360, 900], steps: [st({ phase: 'summary' }), { kind: 'summary', data: { mode: 'score', duration: 1456, score: 0.82, saved: true,
+      covered: new Array(41).fill(0).map(function (_, i) { return { label: 'Check ' + (i + 1), section: 'Onboarding' }; }),
+      missed: [{ label: 'DI given and affordability asked', section: 'Affordability', why: 'Re-opened: the DI changed from £205 to £185.' },
+               { label: 'Other income asked, benefits included', section: 'Income', why: 'Showing because: the drafter asked about other money but did not mention benefits.' },
+               { label: 'Payment date agreed', section: 'Affordability' }] } }] };
+
   root.FocusScenarios = S;
 }(typeof self !== 'undefined' ? self : this));

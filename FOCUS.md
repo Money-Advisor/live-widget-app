@@ -87,6 +87,17 @@ installer/installer.iss   the one installer - same AppId/folder/exe/Run entry as
   Proof: 36 `cat-*` screens, `focus/tests/cat.test.cjs` 21, every guard (37) seen
   red when reverted; side by side with the mockup, the same to within anti-aliasing.
   Detail: `docs/ARCHITECTURE.md`.
+* **Why lines** (CR3, Bilal 14 Dec 2026; the mockup he signed off): only when the
+  server sends them (`WHY_LINES_DEPARTMENTS`) - without them every screen is today's,
+  pixel for pixel. Every correction card: a "Why this card" box with the words heard
+  (time, You / Client, quote). Drafters only (the server sends `counts_checks`): a check
+  card is a red "Check" with "Showing because" and the words heard and what is needed; a
+  check the rulebook re-opened is an amber "Re-opened" card (why, the words that changed
+  it, when it had been ticked, what it needs now), never also a check card or "Say next";
+  "N things to put right" counts both; the checklist sheet says why each tick ticked,
+  why a check is showing, and tags re-opened rows; the end-of-call list shows a miss's
+  why where the server had one. SFM: the why on cards only, nothing else changes. Proof:
+  `focus/tests/cr3.test.cjs` 6, `tests/test_cr3_summary_why.py` 4, 11 `cr3-*` screens.
 * **Nothing flashes on opening** (15 Oct). The window stays fully transparent
   until the page has drawn, then appears already docked. Two classic startup
   shows are kept from the screen: the checklist panel's constructor shows it

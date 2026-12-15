@@ -32,6 +32,10 @@
       // TG1 (2.9.67): the side the server says has been silent for 3 minutes while
       // the advisor talks ("customer"), or null - and then the panel is as 2.9.66.
       silent: null,
+      // CR3 (Bilal, 14 Dec): checks the server re-opened and not yet ticked again (only
+      // a rulebook with re-open rules sends them), and whether check cards count as
+      // things to put right (the server says so for Drafters). Empty / false: as before.
+      reopened: [], countsChecks: false,
       conn: 'ok', transcription: 'ok',
       hasStage: false
     };
@@ -117,6 +121,8 @@
         m.still = (msg.still_to_do || []).filter(function (r) { return r && String(r.label || '').trim(); });
         m.openCrit = (msg.open_criticals || []).filter(function (r) { return r && String(r.label || '').trim(); });
         m.warnings = (msg.warnings || []).filter(function (w) { return w && String(w.text || '').trim(); });
+        m.reopened = (msg.reopened || []).filter(function (r) { return r && r.id && !r.done && String(r.label || '').trim(); });
+        m.countsChecks = msg.counts_checks === true;
         // 2.9.66: the server keeps sending today's CAT bank and flag cards in
         // trigger_actions, so a widget without the CAT section still draws them,
         // and marks them `in_cat_section`. Beside a cat_section they ARE its
@@ -211,15 +217,24 @@
                    row: r, label: r.label || r.message, message: r.message, at: info.at,
                    title: String(r.title || '').trim() });
     });
+    // A check re-opened by its own event (CR3): its own card, straight after the
+    // corrections, newest first - and never a second time below as a check left
+    // behind or the next thing to say.
+    var re = {};
+    m.reopened.slice().sort(function (a, b) { return (Number(b.at) || 0) - (Number(a.at) || 0); }).forEach(function (r) {
+      re[r.id] = true;
+      items.push({ key: 're:' + r.id, kind: 'reopened', row: r, label: r.label });
+    });
     var urgent = m.checks.filter(function (c) { return c && c.urgent && !c.done; });
     if (urgent.length) {
       items.push({ key: 'urgent', kind: 'urgent', rows: urgent,
                    reason: urgent[0].urgent_reason || 'Ask these now' });
     }
     m.openCrit.forEach(function (r) {
+      if (re[r.id]) return;
       items.push({ key: 'missed:' + (r.id || r.label), kind: 'missed', row: r, label: r.label });
     });
-    var next = m.checks.filter(function (c) { return c && !c.done && !c.urgent; })[0];
+    var next = m.checks.filter(function (c) { return c && !c.done && !c.urgent && !re[c.id]; })[0];
     if (next) {
       items.push({ key: 'next:' + next.id, kind: 'next', row: next, label: next.label });
     } else if (!m.checks.length && m.missing.length) {
@@ -236,8 +251,14 @@
     return items;
   }
 
-  function fixCount(items) {
-    return items.filter(function (i) { return i.kind === 'critical' || i.kind === 'high' || i.kind === 'safety'; }).length;
+  /* What "N things to put right" counts. A re-opened check always (only a rulebook with
+   * re-open rules sends one); a check card too when the server says check cards count
+   * (CR3, Bilal 14 Dec (n): Drafters). Without either, as before. */
+  function fixCount(items, countsChecks) {
+    return items.filter(function (i) {
+      return i.kind === 'critical' || i.kind === 'high' || i.kind === 'safety' || i.kind === 'reopened' ||
+        (countsChecks === true && i.kind === 'missed');
+    }).length;
   }
 
   function titleCase(s) {
@@ -271,7 +292,9 @@
 
   function checklist(m) {
     var rows = m.checks.slice();
-    var next = rows.filter(function (c) { return !c.done && !c.urgent; })[0];
+    var re = {};
+    (m.reopened || []).forEach(function (r) { re[r.id] = r; });
+    var next = rows.filter(function (c) { return !c.done && !c.urgent && !re[c.id]; })[0];
     var groups = [];
     m.still.forEach(function (r) {
       var sec = r.section_label || '';
@@ -283,7 +306,7 @@
       stage: stageInfo(m).label,
       done: rows.filter(function (c) { return c.done; }).length,
       total: rows.length,
-      rows: rows.map(function (c) { return { row: c, now: c === next }; }),
+      rows: rows.map(function (c) { return { row: c, now: c === next, reopened: re[c.id] || null }; }),
       earlier: groups,
       earlierCount: m.still.length,
       legacy: !rows.length ? m.missing : []

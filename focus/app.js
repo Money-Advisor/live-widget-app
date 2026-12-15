@@ -64,6 +64,9 @@
     flag: svg('<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>', 16, 1.9),
     again: svg('<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/>', 12, 2.6),
     sentTick: svg('<path d="m5 12 5 5 9-10"/>', 14, 2.6),
+    // CR3 (14 Dec): the why line's mark, and a re-opened check's.
+    spark: svg('<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0l1.58 6.14a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/>', 11, 2.2),
+    againS: svg('<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/>', 11, 2.8),
     doneTick: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#13803D" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>'
   };
   // The I&E's own icons, the same paths the classic column draws (main.py _IE_ICONS),
@@ -302,12 +305,31 @@
       (c.held ? ' \u00b7 held for Solutions' : '') + '</span></div>';
   }
 
+  /* CR3 (Bilal, 14 Dec 2026): the why line the server writes once per card or check,
+   * and the words heard. Drawn only when the server sends them (WHY_LINES_DEPARTMENTS);
+   * without them every card is exactly as before. */
+  function whyText(s) {
+    var w = String(s || '').replace(/^(Fired|Popped up|Cleared|Ticked|Not ticked|Re-opened|Showing because|Not needed):\s*/, '');
+    return w.charAt(0).toUpperCase() + w.slice(1);
+  }
+  function heardHtml(h) {
+    if (!h || !String(h.words || '').trim()) return '';
+    return '<div class="heard">' + (h.at != null ? '<span class="ht">' + M.mmss(h.at) + '</span>' : '') +
+      '<span class="hw">' + (h.who === 'customer' ? 'Client' : 'You') + '</span>' +
+      '<span class="hq">“' + esc(String(h.words).length > 200 ? String(h.words).slice(0, 197) + '…' : h.words) + '”</span></div>';
+  }
+  function whyBox(why, heard, title) {
+    return '<div class="whybox"><span class="wk">' + I.spark + esc(title) + '</span><p class="wt">' + esc(whyText(why)) + '</p>' + heardHtml(heard) + '</div>';
+  }
+
   function onlyAsks(items, fixes) {
     return items.filter(function (i) { return i.title; }).length === fixes;
   }
 
   function stateLine(items) {
-    var fixes = M.fixCount(items);
+    // CR3 (n): with the server's say-so, check cards and re-opened checks are things to
+    // put right too - never "On track" while one is up.
+    var fixes = M.fixCount(items, call.countsChecks);
     if (call.crisis) return '<div class="state-line" style="color:var(--redDeep)"><span class="ic" style="background:var(--redDeep)">' + I.bang + '</span>Customer safety \u2014 follow the card</div>';
     // Only I&E clarification popups showing: something to ask, not a breach.
     if (fixes && onlyAsks(items, fixes)) return '<div class="state-line" style="color:var(--ambInk)"><span class="ic" style="background:var(--ambDot)">' + I.bang + '</span>' + fixes + ' thing' + (fixes > 1 ? 's' : '') + ' to clarify</div>';
@@ -367,6 +389,8 @@
         (it.forbidden || it.title ? '' : '<div class="eyebrow">' + esc(it.label) + '</div>') +
         // A popup's message is a paragraph of guidance, not a headline.
         '<h2' + (it.title ? ' class="gtext"' : '') + '>' + esc(it.message) + '</h2>';
+      // CR3: why this card fired, and the words heard (a popup keeps its own reason).
+      if (!it.title && String(r.why_line || '').trim()) h += whyBox(r.why_line, r.heard, 'Why this card');
       if (it.title) {
         // 2.9.60: a popup says why it opened and what the customer said that
         // opened it (Faseeh, 20 Oct). Only on titled popups; no other card changes.
@@ -401,6 +425,26 @@
         it.rows.map(function (c) { return '<div class="part"><span class="o"></span><span>' + esc(c.label) + '</span></div>'; }).join('') + '</div>' +
         listenLine('Each one ticks itself as you ask it') + '</div>';
     }
+    if (it.kind === 'reopened') {
+      // CR3: a ticked check re-opened by its own event (the rulebook's rule).
+      var ro = it.row || {};
+      return '<div class="focus reopened' + cls + '" role="alert"><div class="f-top"><span class="kind">' + I.againS + 'Re-opened</span>' +
+        (ro.at != null ? '<span class="when">' + M.mmss(ro.at) + '</span>' : '') + '</div>' +
+        '<div class="eyebrow">' + esc(ro.section_label || '') + (ro.ticked_at != null ? ' · was ticked at ' + M.mmss(ro.ticked_at) : '') + '</div>' +
+        '<h2>' + esc(ro.label) + '</h2>' +
+        (String(ro.why || '').trim() ? whyBox(ro.why, ro.quote ? { at: ro.at, who: ro.who, words: ro.quote } : null, 'Why it re-opened') : '') +
+        (ro.needed ? '<p class="need"><b>Needed:</b> ' + esc(ro.needed) + '</p>' : '') +
+        listenLine('Ticks itself again when it’s covered') + '</div>';
+    }
+    if (it.kind === 'missed' && String((it.row || {}).why_line || '').trim()) {
+      // CR3 (i), (o): a check card says why it is showing, and the words heard where it
+      // was tried - the server decides when it shows.
+      var mr = it.row;
+      return '<div class="focus missed' + cls + '" role="alert"><div class="f-top"><span class="kind">Check</span><span class="when">' + esc(mr.section_label || '') + '</span></div>' +
+        '<h2>' + esc(mr.label) + '</h2>' + whyBox(mr.why_line, mr.heard, 'Showing because') +
+        (mr.prompt ? '<p class="need"><b>Needed:</b> ' + esc(mr.prompt) + '</p>' : '') +
+        listenLine('Ticks itself when it’s covered') + '</div>';
+    }
     if (it.kind === 'missed') {
       var m = it.row || {};
       return '<div class="focus missed' + cls + '"><div class="f-top"><span class="kind">Missed</span><span class="when">' + esc(m.section_label || '') + '</span></div>' +
@@ -420,13 +464,16 @@
 
   function queueHtml(rest) {
     if (!rest.length) return '';
-    var col = { critical: 'var(--red)', high: 'var(--ambDot)', next: 'var(--brand)', urgent: 'var(--red)', missed: 'var(--red)', safety: 'var(--redDeep)', cue: 'var(--ambDot)' };
-    var lab = { critical: 'Put right', high: 'Put right', next: 'Say next', urgent: 'Ask now', missed: 'Missed', safety: 'Safety', cue: 'Cue' };
+    var col = { critical: 'var(--red)', high: 'var(--ambDot)', next: 'var(--brand)', urgent: 'var(--red)', missed: 'var(--red)', safety: 'var(--redDeep)', cue: 'var(--ambDot)', reopened: 'var(--ambDot)' };
+    var lab = { critical: 'Put right', high: 'Put right', next: 'Say next', urgent: 'Ask now', missed: 'Missed', safety: 'Safety', cue: 'Cue', reopened: 'Re-opened' };
     return '<div class="queue"><div class="q-h"><span class="cap" style="color:var(--mute)">Then</span><span class="cap" style="color:var(--faint)">' + rest.length + '</span></div>' +
       rest.map(function (it) {
         var t = it.kind === 'urgent' ? 'Questions to ask now' : it.kind === 'safety' ? 'Customer safety' : it.label;
         var carried = it.row && it.row.carried ? carriedChip(it.row.carried, true) : '';
-        return '<button class="qrow" data-act="focus" data-k="' + esc(it.key) + '"><span class="qdot" style="background:' + col[it.kind] + '"></span><span class="qt">' + esc(t) + '</span>' + carried + '<span class="qk" style="color:' + col[it.kind] + '">' + (it.title ? 'Clarify' : lab[it.kind]) + '</span><span style="display:flex;color:var(--faint)">' + I.chev + '</span></button>';
+        // CR3: a check card that says why it shows is a "Check"; a re-opened one's label
+        // is amber ink on the amber dot.
+        var tag = it.title ? 'Clarify' : (it.kind === 'missed' && it.row && String(it.row.why_line || '').trim()) ? 'Check' : lab[it.kind];
+        return '<button class="qrow" data-act="focus" data-k="' + esc(it.key) + '"><span class="qdot" style="background:' + col[it.kind] + '"></span><span class="qt">' + esc(t) + '</span>' + carried + '<span class="qk" style="color:' + (it.kind === 'reopened' ? 'var(--amb)' : col[it.kind]) + '">' + tag + '</span><span style="display:flex;color:var(--faint)">' + I.chev + '</span></button>';
       }).join('') + '</div>';
   }
 
@@ -663,13 +710,24 @@
       h += '<div class="st-h">' + esc(c.stage || 'This stage') + '<span style="margin-left:auto;color:var(--brand)">' + c.done + ' / ' + c.total + '</span></div>';
       c.rows.forEach(function (x) {
         var r = x.row, ok = !!r.done, urg = !!r.urgent && !ok;
-        var cls = ok ? ' ok' : urg ? ' urg' : x.now ? ' now' : '';
+        // CR3: a re-opened check, and a check card that says why it is showing.
+        var re = !ok && x.reopened;
+        var showing = !ok && !re && String(r.why_line || '').trim();
+        var cls = ok ? ' ok' : re ? ' re' : (urg || showing) ? ' urg' : x.now ? ' now' : '';
         // The tag sits BESIDE the label, top-aligned on the right - under it, it
         // read as a second, squashed line (Faseeh, 15 Oct).
-        var tag = urg ? '<span class="tagurg">Ask now</span>' : (x.now ? '<span class="tagnow">Say next</span>' : '');
+        var tag = re ? '<span class="tagre">' + I.againS + 'Re-opened</span>'
+          : urg ? '<span class="tagurg">Ask now</span>' : showing ? '<span class="tagurg">Showing</span>'
+          : (x.now ? '<span class="tagnow">Say next</span>' : '');
         var tx = '<span class="line"><span class="lb">' + esc(r.label) + '</span>' + tag + '</span>';
         if (ok && r.carried_from) tx += carriedChip(r.carried_from, false);
+        if (ok && String(r.why_line || '').trim()) tx += '<span class="why"><b>Ticked:</b> ' + esc(whyText(r.why_line)) + '</span>';
         if (ok && r.evidence) tx += '<span class="q">\u201c' + esc(String(r.evidence).slice(0, 110)) + '\u201d</span>';
+        if (re && String(re.why || '').trim()) {
+          tx += '<span class="why"><b>Re-opened:</b> ' + esc(whyText(re.why)) + '</span>' +
+            heardHtml(re.quote ? { at: re.at, who: re.who, words: re.quote } : null);
+        }
+        if (showing) tx += '<span class="why"><b style="color:var(--red)">Showing because:</b> ' + esc(whyText(r.why_line)) + '</span>' + heardHtml(r.heard);
         if (!ok) {
           var parts = M.liveParts(r);
           if (parts.length >= 2) {
@@ -677,7 +735,7 @@
             tx += '<span class="miss">' + d + ' of ' + parts.length + ' parts done</span>';
           }
         }
-        h += '<div class="ck' + cls + '"><span class="o">' + (ok ? I.tick : '') + '</span><span class="tx">' + tx + '</span></div>';
+        h += '<div class="ck' + cls + '"><span class="o">' + (ok ? I.tick : re ? I.againS : '') + '</span><span class="tx">' + tx + '</span></div>';
       });
     } else if (c.legacy.length) {
       h += '<div class="st-h">Still to cover</div>' + c.legacy.map(function (i) {
@@ -795,7 +853,7 @@
   /* ---------- strip ---------- */
   function stripHtml() {
     var items = M.attention(call);
-    var fixes = M.fixCount(items);
+    var fixes = M.fixCount(items, call.countsChecks);
     var hasNext = items.some(function (i) { return i.kind === 'next' || i.kind === 'urgent' || i.kind === 'missed'; });
     var ie = call.ie && call.ie.visible ? call.ie : null;
     var di = ie && ie.di && ie.di.shown && ie.di.value != null ? ie.di.text : '\u2026';
@@ -1008,7 +1066,11 @@
         shown.forEach(function (x) {
           var sec = x.section || '';
           if (ui.summaryAll && sec && sec !== last) { last = sec; h += '<span class="sec-name">' + esc(sec) + '</span>'; }
-          h += '<div class="ck"><span class="o" style="border-color:#E2A6A0"></span><span class="tx"><span>' + esc(x.label) + '</span>' + (!ui.summaryAll && sec ? '<span class="miss">' + esc(sec) + '</span>' : '') + '</span></div>';
+          // CR3: why it was missed, where the server had one written.
+          var re = /^Re-opened:/.test(String(x.why || ''));
+          var why = String(x.why || '').trim() ? '<span class="why"><b style="color:' + (re ? 'var(--amb)' : 'var(--red)') + '">' +
+            (re ? 'Re-opened:' : 'Not ticked:') + '</b> ' + esc(whyText(x.why)) + '</span>' : '';
+          h += '<div class="ck"><span class="o" style="border-color:#E2A6A0"></span><span class="tx"><span>' + esc(x.label) + '</span>' + why + (!ui.summaryAll && sec ? '<span class="miss">' + esc(sec) + '</span>' : '') + '</span></div>';
         });
         if (mis.length > 3) h += '<button class="linkb" style="align-self:flex-start;padding-left:0" data-act="sumAll">' + (ui.summaryAll ? 'Show the top three' : 'Show all ' + mis.length) + '</button>';
         h += '</div>';

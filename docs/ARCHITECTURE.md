@@ -168,6 +168,17 @@ I&E pinned, 64 folded).
     peek, the summary and the classic screen do not change. (`model.catView`,
     `catPop`, `announceCat`; the page's `catBar`, `catSheet`, `catPopHtml`;
     `cat-*` scenarios in the harness.)
+- **Why lines (CR3, Bilal 14 Dec 2026).** New fields only, drawn only when the server
+  sends them (its `WHY_LINES_DEPARTMENTS`): a card's `why_line` + `heard` ({at, who,
+  words}) as a "Why this card" box; on Drafters (`counts_checks: true`) a check card's
+  `why_line` + `heard` as a red "Check" card with "Showing because", the server's
+  `reopened` rows as amber "Re-opened" cards (`model.attention` puts them after the
+  corrections and keeps them out of the check cards and "Say next"), both counted in
+  "N things to put right" and on the strip (`model.fixCount(items, countsChecks)`); the
+  checklist sheet's rows say why they ticked / are showing / re-opened; the summary shows a
+  miss's why from `session_summary`'s `check_info` (`FocusController._add_summary_whys`,
+  whichever of the card and the message arrives first). Without the fields: every earlier
+  harness screen compared with main, pixel for pixel. (`cr3-*` scenarios; `focus/tests/cr3.test.cjs`.)
 - The page's rules (card order, auto-clear, safety card) are tested in
   `focus/tests/` (node); every screen state is rendered and checked in Edge by
   `focus_dev/check_harness.py`; `focus_dev/qt_e2e.py` drives the real window.

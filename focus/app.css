@@ -483,3 +483,32 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .calm{animation:none!important}
 body.still *{animation:none!important;transition:none!important}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* ===== CR3 (Bilal, 14 Dec 2026): the why line and the words heard, on cards and checks ===== */
+.whybox{background:var(--white);border-radius:14px;padding:11px 13px;display:flex;flex-direction:column;gap:7px;border:1px solid var(--brandLine)}
+.critical .whybox,.missed .whybox{border-color:var(--redLine)}
+.high .whybox,.reopened .whybox{border-color:var(--ambLine)}
+.whybox .wk{display:flex;align-items:center;gap:6px;font-size:9.5px;font-weight:800;letter-spacing:1.3px;text-transform:uppercase;color:var(--brand2)}
+.critical .whybox .wk,.missed .whybox .wk{color:#93372E}.high .whybox .wk,.reopened .whybox .wk{color:var(--amb)}
+.whybox .wt{margin:0;font-size:13.5px;font-weight:600;line-height:1.45;color:var(--ink);overflow-wrap:anywhere}
+.heard{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;line-height:1.45;color:var(--ink2);border-top:1px solid #F0EEF6;padding-top:7px}
+.critical .heard,.missed .heard{border-top-color:#F7DCD8}.high .heard,.reopened .heard{border-top-color:#F3E3C4}
+.heard .ht{flex:0 0 auto;font-family:var(--mono);font-size:11px;font-weight:700;color:var(--mute);background:var(--surf);border:1px solid var(--line);border-radius:6px;padding:1px 6px;margin-top:1px;font-variant-numeric:tabular-nums}
+.heard .hw{flex:0 0 auto;font-weight:800;color:var(--ink2)}
+.heard .hq{min-width:0;font-style:italic;overflow-wrap:anywhere}
+/* a re-opened check: amber, like a high card, with its own pill */
+.focus.reopened{background:var(--ambBg);border:1.5px solid var(--ambLine)}
+.reopened .kind{background:#F2D49B;color:#5A3A00;gap:5px}
+.reopened .when{color:#7A5A22}.reopened .eyebrow{color:#7A5A22}.reopened h2{color:var(--ambInk)}
+.reopened .detail{color:#5A4520}.reopened .listen{color:#7A5A22}
+.focus .need{font-size:13px;line-height:1.5;margin:0;color:var(--ink2)}
+.focus .need b{font-weight:800}
+.missed .need{color:#6B2A22}
+/* checklist rows */
+.ck .why{font-size:12px;line-height:1.4;color:var(--ink2)}
+.ck .why b{font-weight:800}
+.ck.ok .why b{color:var(--grnInk)}.ck.re .why b{color:var(--amb)}
+.ck .heard{border-top:none;padding-top:0;font-size:12px}
+.ck .heard .ht{font-size:10.5px;padding:0 5px}
+.ck.re .o{border:2px solid var(--ambDot);background:var(--ambBg);color:var(--amb)}
+.ck.re .lb{font-weight:800;color:var(--ambInk)}
+.ck .tagre{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;height:20px;font-size:9.5px;font-weight:800;letter-spacing:1px;text-transform:uppercase;line-height:1;color:#5A3A00;background:#F2D49B;border-radius:6px;padding:0 8px;white-space:nowrap}
