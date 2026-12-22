@@ -6472,7 +6472,9 @@ class IEPanel(QFrame):
                  f"font-size:14px; font-family:{FF}; font-weight:800; color:{self.INK};"),
                 align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
             sl.addLayout(row)
-            if pending and di.get("note"):
+            # The server's note whenever it sends one - also under a figure: "check: Relay
+            # share not known" (K1), "check: <line>" (H7.3). None on a settled DI.
+            if di.get("note"):
                 sl.addWidget(self._label(
                     di["note"], f"font-size:11px; font-family:{FF}; color:{self.AMBER};",
                     align=Qt.AlignmentFlag.AlignRight))

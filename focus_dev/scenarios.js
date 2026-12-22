@@ -173,6 +173,12 @@
   S['sheet-checklist'] = { size: [360, 900], steps: [live({}), stage()], clicks: ['[data-v="list"]'] };
   S['sheet-ie-income'] = { size: [360, 900], steps: [live({}), stage(), ieMsg('income')], clicks: ['[data-v="ie"]'] };
   S['sheet-ie-exp'] = { size: [360, 900], steps: [live({}), stage(), ieMsg('expenditure')], clicks: ['[data-v="ie"]', '[data-k="exp.comms"]', '[data-act="parts"]'] };
+  // K1 / H7.3 (server 18 Dec 2026): a DI that stands on a line not settled yet comes WITH its
+  // figure and a "check: ..." note - shown under it, as the dashboard does. Sample wording.
+  function ieWithDi(di) { var m = ieMsg('expenditure'); m.data.di = di; return m; }
+  S['k1-di-check'] = { size: [360, 900], steps: [live({}), stage(), ieWithDi({ shown: true, value: 412, text: '£412', note: 'check: Child Benefit share not known' })], clicks: ['[data-v="ie"]'] };
+  S['k1-di-check-long'] = { size: [360, 900], steps: [live({}), stage(), ieWithDi({ shown: true, value: -38, text: '-£38', note: 'check: Gas and electricity, Water, Mobile phones; Child Benefit share not known' })], clicks: ['[data-v="ie"]'] };
+  S['k1-di-pending-note'] = { size: [360, 900], steps: [live({}), stage(), ieWithDi({ shown: true, value: null, text: 'Pending recalculation', note: 'Council tax not heard' })], clicks: ['[data-v="ie"]'] };
   S['sheet-dont'] = { size: [360, 900], steps: [live({}), stage()], clicks: ['[data-v="dont"]'] };
   S['sheet-newcard'] = { size: [360, 900], steps: [live({}), stage(), ieMsg('expenditure')], clicks: ['[data-v="ie"]'], later: [stage({ trigger_actions: [CARD_CTAX] })] };
   S['pinned'] = { size: [721, 900], steps: [live({}), stage({ trigger_actions: [CARD_AFFORD] }), ieMsg('expenditure')], clicks: ['[data-v="ie"]', '[data-act="pin"]'] };

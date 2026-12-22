@@ -772,7 +772,10 @@
     h += '<div class="ie-sum"><div><span class="cap">Income</span><span class="mono' + (inc.amber ? ' amb' : '') + '">' + esc(inc.text || '\u00a30') + '</span></div>' +
       '<div><span class="cap">Outgoings</span><span class="mono' + (exp.amber ? ' amb' : '') + '">' + (view === 'expenditure' ? esc(exp.text || '\u00a30') : '\u2014') + '</span></div>' +
       '<div><span class="cap">DI</span><span class="mono' + (diPending ? ' amb' : '') + '">' + (di.shown ? esc(diPending ? 'Pending' : di.text) : '\u2014') + '</span></div></div>';
-    if (di.shown && diPending && di.note) h += '<div class="ie-note">' + esc(di.note) + '</div>';
+    // The server's note under the DI whenever it sends one - also with a figure: "check: Relay
+    // share not known" (K1) and "check: <line>" (H7.3) come with a DI that stands on a line not
+    // settled yet. The dashboard already shows it so; the server sends none on a settled DI.
+    if (di.shown && di.note) h += '<div class="ie-note">' + esc(di.note) + '</div>';
     function fact(label, v) { v = v || 'Pending'; return '<div class="kv"><span>' + label + '</span>' + (v === 'Pending' ? '<span class="pd">Pending</span>' : '<span>' + esc(v) + '</span>') + '</div>'; }
     h += '<div class="facts">' + fact('Household', hd.household) + fact('Vehicles', hd.vehicles) + fact('Client affordability', hd.affordability) + '</div>';
     if (view === 'income') {
